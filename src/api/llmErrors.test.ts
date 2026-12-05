@@ -164,3 +164,72 @@ describe('网络层失败细分', () => {
     expect(info.kind).toBe('aborted')
   })
 })
+
+/**
+ * 状态码速查表（2026-12，玩家发来一张「HTTP API 常见错误状态码」图）。
+ *
+ * 判据的价值不在"认得出来"，而在**每条指向的处理动作不一样**：
+ * 400 该改配置、429 该等、5xx 该重试、511 该去连 Wi-Fi 门户。
+ * 全都塞进「请求失败」，玩家只能瞎猜。
+ */
+describe('状态码速查', () => {
+  it('★ 预填冲突（Requests ending with a model turn）→ 指向预填开关', () => {
+    const info = classifyLlmError(400, JSON.stringify({
+      error: { message: 'Requests ending with a model turn are not supported.' },
+    }))
+    expect(info.kind).toBe('bad_request')
+    expect(info.message).toContain('预填')
+    expect(info.hint).toContain('预填')
+    expect(info.retryable).toBe(false)
+  })
+
+  it('★ 预填那条要排在通用 400 前面，否则玩家不知道去关开关', () => {
+    const info = classifyLlmError(400, 'Requests ending with a model turn are not supported.')
+    expect(info.message).not.toContain('请求被服务商拒绝')
+  })
+
+  it('failed to read request body → 归到服务端可重试', () => {
+    const info = classifyLlmError(400, 'failed to read request body')
+    expect(info.kind).toBe('server')
+    expect(info.retryable).toBe(true)
+  })
+
+  it('Cannot truncate to 89998 → 指向上下文太长', () => {
+    const info = classifyLlmError(400, 'Cannot truncate to 89998 tokens')
+    expect(info.hint).toContain('上下文')
+  })
+
+  it('405 → 地址填错了路径', () => {
+    const info = classifyLlmError(405, '')
+    expect(info.message).toContain('POST')
+    expect(info.hint).toContain('/v1')
+  })
+
+  it('413 → 报文撑爆了', () => {
+    const info = classifyLlmError(413, '')
+    expect(info.message).toContain('太大')
+    expect(info.retryable).toBe(false)
+  })
+
+  it('415 → 内容类型不对', () => {
+    const info = classifyLlmError(415, '')
+    expect(info.message).toContain('内容类型')
+  })
+
+  it('511 → 网络认证门户，不是 Key 的问题', () => {
+    const info = classifyLlmError(511, '')
+    expect(info.kind).toBe('auth')
+    expect(info.hint).toContain('门户')
+  })
+
+  it('524 → 网关等后端超时，可重试', () => {
+    const info = classifyLlmError(524, '')
+    expect(info.kind).toBe('timeout')
+    expect(info.retryable).toBe(true)
+  })
+
+  it('504 仍然走通用 5xx（别被 524 那条吃掉）', () => {
+    const info = classifyLlmError(504, '')
+    expect(info.kind).toBe('server')
+  })
+})

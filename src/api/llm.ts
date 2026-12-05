@@ -740,8 +740,63 @@ function buildBody(
  * 流式请求（stream=true）不在此处重试：SSE 一旦开始吐字就已经产生了副作用，
  * 重试会导致叙事内容重复。它的重试放在调用方按「整轮」粒度处理。
  */
+/**
+ * ── HTTPS 页面调 HTTP 接口：浏览器在请求离开之前就掐掉它（2026-12）──
+ *
+ * ## 玩家原话
+ *
+ * 「同样的网络环境、API key 和地址，设置一致，但酒馆能出文，本项目却一直显示
+ *  网络连接失败」。
+ *
+ * 这句话把范围锁死了 —— 配置没错、服务商没错、网络也没错。差别只有一个：
+ *
+ * ```
+ * 酒馆   页面 http://localhost:8000   →  接口 http://…    同协议，发得出去
+ * 本项目 页面 https://…github.io      →  接口 http://…    协议不同，被拦
+ * ```
+ *
+ * 浏览器对「HTTPS 页面里的 HTTP 请求」叫 mixed content，**在 DNS 解析之前就
+ * 直接拒绝**，`fetch` 抛 `TypeError: Failed to fetch`。服务商那边一条日志都不会有，
+ * 所以从服务商后台查永远是"没有请求"。
+ *
+ * 而我们原来把它归到「网络连接失败 / 检查网络或代理设置」——
+ * 玩家于是去换网络、换 VPN、换节点，怎么换都不会好。
+ *
+ * ## 为什么 localhost 放行
+ *
+ * Chrome 把 `localhost` / `127.0.0.1` 视为「潜在可信来源」，豁免 mixed content
+ * 检查。但**局域网 IP 不在豁免名单里** —— `http://192.168.1.187:4100` 会被拦。
+ * 这一条最容易踩：本地反代明明在跑，手机却永远连不上。
+ */
+export function assertNotMixedContent(baseUrl: string): void {
+  if (typeof location === 'undefined') return;
+  if (location.protocol !== 'https:') return;
+
+  const raw = (baseUrl || '').trim();
+  if (!/^http:\/\//i.test(raw)) return;
+
+  let host = '';
+  try { host = new URL(raw).hostname; } catch { /* 拼错了也按 http 处理，照样拦 */ }
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return;
+
+  throw new LlmError({
+    kind: 'network',
+    retryable: false,
+    message: 'HTTPS 页面不能调用 HTTP 接口 —— 浏览器在发出之前就拦掉了',
+    hint: `当前页面是 https://${location.host}，接口地址是 ${raw}。`
+      + '两者协议不同，请求根本不会离开浏览器，所以看到的永远是「网络连接失败」，'
+      + '而服务商后台一条记录都不会有。三条路：'
+      + '① 接口换成 https 地址（推荐）；'
+      + '② 给本地反代套一层 HTTPS（自签证书就行）；'
+      + '③ 用本地开发模式打开本站（http://localhost:5199），同协议自然没这个限制。'
+      + '注意 Chrome 只对 localhost / 127.0.0.1 豁免，局域网 IP（如 192.168.x.x）不在豁免名单里。',
+    raw: `location=https://${location.host} baseUrl=${raw}`,
+  });
+}
+
 export async function llmChat(opts: ChatOptions): Promise<any | Response> {
   const { config, stream = false, signal } = opts;
+  assertNotMixedContent(config.baseUrl);
   const url = joinUrl(config.baseUrl, '/chat/completions');
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1027,6 +1082,12 @@ export interface ModelsProbe {
 export async function probeModels(config: LLMConfig): Promise<ModelsProbe> {
   const base = (config.baseUrl || '').trim().replace(/\/+$/, '');
   if (!base) return { models: [], ms: 0 };
+  // 协议不对的话，下面那次 fetch 也是白发一次 —— 提前说清楚
+  try {
+    assertNotMixedContent(config.baseUrl);
+  } catch (err) {
+    return { models: [], ms: 0, networkError: { ms: 0, err } };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   const t0 = Date.now();
@@ -1054,6 +1115,43 @@ export async function probeModels(config: LLMConfig): Promise<ModelsProbe> {
 
 export async function listModels(config: LLMConfig): Promise<string[]> {
   return (await probeModels(config)).models;
+}
+
+/**
+ * 用 `no-cors` 再打一次，分辨「真不通」和「只是跨域被拦」。
+ *
+ * 这两者的表现完全一样：`fetch` 都抛 `TypeError: Failed to fetch`，玩家看到的
+ * 都是「网络连接失败」。但处理方式相反 ——
+ *
+ *   - 真不通：换地址、查代理
+ *   - 跨域被拦：**请求其实成功了**，只是浏览器不把响应交出来。换域名 / 让服务商
+ *     加 CORS 头 / 走一个服务端反代，都能解决
+ *
+ * `mode: 'no-cors'` 不要求对方给 CORS 头，拿到的是 opaque 响应（看不到内容，
+ * 但"通"这件事本身就是结论）。所以 no-cors 成功 + cors 失败 = 一定是 CORS 问题。
+ *
+ * ⚠️ 只在**已经失败之后**才调用它 —— 它毕竟多花一次往返。
+ */
+export async function probeCors(baseUrl: string): Promise<'cors' | 'unreachable' | 'unknown'> {
+  if (typeof location === 'undefined') return 'unknown';
+  const base = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) return 'unknown';
+  try {
+    assertNotMixedContent(baseUrl);
+  } catch {
+    return 'unknown';                       // 协议不对，这种现象无从谈起
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    await fetch(`${base}/models`, { mode: 'no-cors', signal: ctrl.signal });
+    return 'cors';
+  } catch {
+    return 'unreachable';
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -1150,13 +1248,35 @@ export async function testConnectionDetailed(config: LLMConfig): Promise<{ catal
       他于是去换网络、换 VPN，越查越远。
     */
     if (probe.networkError) {
-      const p = classifyLlmError(undefined, '', probe.networkError.err);
+      const pe = probe.networkError.err;
+      // probeModels 可能直接抛一个已经分好类的 LlmError（比如混合内容），
+      // 那就别再过一遍 classify，否则原文案会被冲掉
+      const p = pe instanceof LlmError ? pe.info : classifyLlmError(undefined, '', pe);
       const addr = (config.baseUrl || '').trim().replace(/\/+$/, '');
+
+      /*
+        再花一次往返，把「真不通」和「只是跨域被拦」分开。
+
+        玩家报过「同样的网络、Key、地址，酒馆能出文，本项目一直网络连接失败」。
+        差别其实不在网络：酒馆的请求是**本地 Node 服务端**代发的，不受 CORS 约束；
+        本项目是浏览器直发。所以这一条判断能把范围从"七八种可能"缩到一种。
+      */
+      const reach = await probeCors(config.baseUrl);
+      const corsOnly = reach === 'cors';
+
       throw new LlmError({
         ...base,
-        message: `接口地址不通 —— ${p.message}`,
-        hint: `${p.hint}（连 ${addr}/models 都没走到：${probe.networkError.ms} ms 就断了，`
-          + '所以与模型名、Key、额度都无关）',
+        message: corsOnly
+          ? '服务端可达，但没给跨域许可 —— 浏览器把响应扣下了'
+          : (p.message.startsWith('接口地址不通') ? p.message : `接口地址不通 —— ${p.message}`),
+        hint: corsOnly
+          ? '用 no-cors 重发的那个请求是通的：地址、Key、网络都没问题，'
+            + '卡住的是这家没回 Access-Control-Allow-Origin，浏览器于是不把正文交出来。'
+            + '三条路：① 找服务商开 CORS；② 换一个允许网页直接调用的域名；'
+            + '③ 自己起一个后端反代 —— 酒馆就是这么做的，它的请求由本地服务端发出，'
+            + '所以从来碰不到这套限制。'
+          : `${p.hint}（连 ${addr}/models 都没走到：${probe.networkError.ms} ms 就断了，`
+            + '所以与模型名、Key、额度都无关）',
         raw: dedupeRaw(base.raw, p.raw),
       });
     }

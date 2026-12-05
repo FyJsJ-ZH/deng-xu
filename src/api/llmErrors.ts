@@ -422,6 +422,50 @@ export function classifyLlmError(
 
   if (status === 400 || status === 422) {
     /*
+      ── Gemini 系：报文末尾是 model 回合 → 预填冲突（2026-12）──
+
+      ```
+      Requests ending with a model turn are not supported
+      ```
+
+      这正是本项目「预填」干的事：在 messages 末尾塞一条 assistant，
+      让模型落在续写状态。Gemini 的部分端点和不少中转会直接拒绝这种报文。
+
+      判据要**排在通用 400 前面**：否则玩家拿到「请求被服务商拒绝（400）」，
+      根本想不到是预填开关的问题 —— 而他只要把那个开关关掉就好了。
+    */
+    if (/ending with a model turn|end(?:s|ing)? with (?:a )?(?:model|assistant) turn/i.test(body)) {
+      return {
+        kind: 'bad_request', retryable: false, status,
+        message: '这个模型不接受「结尾是模型回合」的报文（预填冲突）',
+        hint: '到「模型设置」把预填关掉再试 —— 预填就是在末尾塞一条 assistant，'
+          + 'Gemini 系有些端点不允许。关掉只是少一层加固，正文照常能写。',
+        raw,
+      }
+    }
+    /*
+      ── 报文没被读完 / 长度算不出来（2026-12，来自酒馆那批传闻）──
+      `failed to read request body` —— 网关在解析请求体时失败，多为瞬时；
+      `Cannot truncate to 89998` —— 接口在做上下文裁剪，数字超了它的上限。
+    */
+    if (/failed to read request body/i.test(body)) {
+      return {
+        kind: 'server', retryable: true, status,
+        message: serverMsg || '服务端没能读完请求体（网关侧瞬时异常）',
+        hint: '这类多半是瞬时的，会自动重试一次；连续出现就换节点或重启服务',
+        raw,
+      }
+    }
+    if (/cannot truncate to\s*\d+/i.test(body)) {
+      return {
+        kind: 'bad_request', retryable: false, status,
+        message: '上下文长度超出这个接口能裁的范围',
+        hint: '历史太长或世界书太大。先换一个上下文更长的模型，'
+          + '或在「文风与预设」里减掉一些贴尾条目，或返回标题开新局',
+        raw,
+      }
+    }
+    /*
       ── Gemini 系拒了 JSON 模式（2026-11）──
 
       必须排在下面所有分支的**最前面**：这条报错里同时出现
@@ -503,6 +547,54 @@ export function classifyLlmError(
       kind: 'bad_request', retryable: false, status,
       message: serverMsg || '请求被服务商拒绝（400）',
       hint: '常见原因：模型名不对、参数不被支持、上下文过长', raw,
+    }
+  }
+
+  /*
+    ── 几个少见但认错了就很难查的（2026-12）──
+
+    批次来自玩家发来的一张「HTTP API 常见错误状态码」速查图，以及他自己踩过的坑。
+    每一条的处理方式都不一样，所以在返回通用的 `unknown` 之前先各自认一遍。
+  */
+  if (status === 405) {
+    return {
+      kind: 'bad_request', retryable: false, status,
+      message: serverMsg || '这个地址不接受 POST（405）',
+      hint: '「接口地址」大概填到了别的路径上 —— 正常应当以 /v1 结尾，由我们自己拼 /chat/completions',
+      raw,
+    }
+  }
+  if (status === 413) {
+    return {
+      kind: 'bad_request', retryable: false, status,
+      message: serverMsg || '请求体太大（413）',
+      hint: '世界书或历史把报文撑爆了。减贴尾条目、减历史，或换上下文更长的模型',
+      raw,
+    }
+  }
+  if (status === 415) {
+    return {
+      kind: 'bad_request', retryable: false, status,
+      message: serverMsg || '不支持这种内容类型（415）',
+      hint: '正常是 application/json。若你改过接口地址，确认它指向的是 OpenAI 兼容端点而不是别的服务',
+      raw,
+    }
+  }
+  if (status === 511) {
+    return {
+      kind: 'auth', retryable: false, status,
+      message: serverMsg || '需要先通过网络认证（511）',
+      hint: '公共 Wi-Fi / 校园网 / 酒店的登录门户挡住了。先在那张门户页里登录，或换成手机流量',
+      raw,
+    }
+  }
+  if (status === 524) {
+    return {
+      kind: 'timeout', retryable: true, status,
+      message: serverMsg || '网关等待后端超时（524）',
+      hint: 'Cloudflare 这类网关等不到上游。首字迟迟不来时最常撞上这个 —— '
+        + '换更快的模型档位，或者把「结算模型」换成一个不想事的',
+      raw,
     }
   }
 
