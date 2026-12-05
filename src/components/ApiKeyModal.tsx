@@ -167,6 +167,7 @@ export function ApiKeyModal() {
       model: draft.narrativeModel,
       analysisModel: draft.analysisModel,
       summaryModel: draft.summaryModel || undefined,
+      autoRetry: draft.autoRetry === true,
       // 完整清单也要进日志 —— 只写「等 27 个」，出了这份文件还是查不到名字
       modelCatalog: info?.modelCatalog ?? catalog ?? undefined,
       inputKeyMasked: key ? `${key.slice(0, 3)}...${key.slice(-4)}` : 'empty'
@@ -474,6 +475,34 @@ export function ApiKeyModal() {
             className="accent-accent-lantern"
           />
           <span>显示思维链 <span className="text-text-muted text-xs">（只管显示，不管模型想不想）</span></span>
+        </label>
+
+        {/*
+          ── 自动重试（2026-12）──
+
+          玩家原话：「自动重试功能关了，我自己手动重试」。
+
+          默认关：一次失败就是一次失败，界面上给原因、给重试按钮。
+          原来是非流式一律三次，而失败原因十次有九次不会变（Key 错、余额不足、
+          地址不通），每多重试一次就多转一分钟，看上去像网络慢。
+
+          注意这一格**不控制**下面三种「改对了再发」：max_tokens 超限压低、
+          摘掉 response_format、摘掉扩展采样参数。那些不是重试，关掉等于功能缺失。
+        */}
+        <label className="flex items-start gap-2 text-sm text-text-secondary cursor-pointer">
+          <input
+            type="checkbox"
+            checked={draft.autoRetry === true}
+            onChange={(e) => patch({ autoRetry: e.target.checked })}
+            className="accent-accent-lantern mt-1"
+          />
+          <span>
+            失败后自动重试
+            <span className="block text-[10px] text-text-muted leading-relaxed mt-0.5">
+              关着（默认）时，一次失败就停下来说原因，由你点「重试」。
+              打开会额外自动发最多两次 —— 只有在你确定失败是偶发（比如代理抖）时才值得开。
+            </span>
+          </span>
         </label>
 
         {/* 状态与操作 */}

@@ -1774,18 +1774,30 @@ export function useGameEngine(): GameEngineReturn {
           外加在这一次请求里补一句"上一轮你只想了没写"（`EMPTY_RETRY_NUDGE`）。
       */
       if (!attempt.text.trim() && !isLimitFinish(attempt.finishReason)) {
-        useUIStore.getState().setStatusMessage('服务商这次回了空包，正在重试…')
         /*
-          ── 顺手把 prefill 关掉（2026-11）──
+          ⚠️ 这一条受「自动重试」开关控制（2026-12）。
 
-          空壳有两种成因，这一行治的是新出现的那种：部分中转把
-          「只有空格的 assistant」当成空回复，正文一个字都不给。
+          空包时自动再要一次，对玩家是"莫名其妙又等了一整轮" ——
+          他报了「自动重试功能关了，我自己手动重试」。所以只在开关打开时才走。
 
-          第一次撞上就关，不赌第二次 —— 玩家已经等过一个整轮了。
-          关掉之后退回到改动之前的行为，稳定性不会比从前更差。
+          但 `prefillOn = false` 这一步**无论如何都做**：它只影响下一次请求
+          （不管是自动的、还是玩家手点的），关掉预填几乎没有代价，
+          留着它继续撞同一个空包才是真浪费。
         */
         prefillOn = false
-        attempt = await requestNarrative(false, 'empty')
+        if (config.autoRetry === true) {
+          useUIStore.getState().setStatusMessage('服务商这次回了空包，正在重试…')
+          /*
+            ── 顺手把 prefill 关掉（2026-11）──
+
+            空壳有两种成因，这一行治的是新出现的那种：部分中转把
+            「只有空格的 assistant」当成空回复，正文一个字都不给。
+
+            第一次撞上就关，不赌第二次 —— 玩家已经等过一个整轮了。
+            关掉之后退回到改动之前的行为，稳定性不会比从前更差。
+          */
+          attempt = await requestNarrative(false, 'empty')
+        }
       }
 
       /*
@@ -1896,7 +1908,16 @@ export function useGameEngine(): GameEngineReturn {
         而不是无限重试烧钱。
       */
       let refusal = detectRefusal(finalNarrative, targetReplyLength)
-      if (refusal.refused) {
+      /*
+        「换个说法重来」也受自动重试开关控制（2026-12）。
+
+        拒答重试是这里最贵的一种自动行为：它会把整轮重打一遍，而 Gemini 系
+        拒起来往往连着拒 —— 玩家等两轮，换来同一个结果。
+
+        关掉之后：拒答不动正文，直接按下面的路径报出来（`describeEmptyNarrative`
+        会给出"这是拒答"的判断），玩家自己决定要不要点重试。
+      */
+      if (refusal.refused && config.autoRetry === true) {
         useUIStore.getState().setStatusMessage('模型这次回的是拒绝，正在换个说法重来…')
         try {
           const again = await requestNarrative(false, 'refusal')
@@ -2146,7 +2167,17 @@ export function useGameEngine(): GameEngineReturn {
           '数据结算（整段返回）',
         )
 
-        const budgets = analysisBudget >= 32768
+        /*
+          解析失败时要不要自动放大额度再跑一次 —— 受自动重试开关控制（2026-12）。
+
+          这条原来是无条件的两档：第一次 max_tokens，失败就把额度翻倍再要一次。
+          但结算那一次是整个流程里最慢的一段（几十秒到几分钟），
+          自动再来一遍意味着玩家在"正文已经写好了"之后还要多等一整个结算周期，
+          而失败原因常常不是额度不够（也可能模型根本没打算吐 JSON）。
+
+          关掉之后：只跑第一档，解析不出来就把原文和原因交出去，玩家自己点重试。
+        */
+        const budgets = config.autoRetry !== true || analysisBudget >= 32768
           ? [analysisBudget]
           : [analysisBudget, Math.min(65536, analysisBudget * 2)]
 

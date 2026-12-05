@@ -834,7 +834,22 @@ export async function llmChat(opts: ChatOptions): Promise<any | Response> {
   let extraSamplingRetryLeft = 1;
   let noExtraSampling = false;
 
-  const maxAttempts = stream ? 1 : RETRY_MAX_ATTEMPTS;
+  /**
+   * **失败后自动重发几次**（2026-12）。
+   *
+   * 玩家原话：「自动重试功能关了，我自己手动重试」。
+   *
+   * 原来是非流式一律三次（1 次原始 + 2 次退避重试）。问题在于：失败原因
+   * 十次里有九次是**不会变的**（Key 错、余额不足、地址不通、模型名不存在），
+   * 而每多重试一次，屏幕上就多转一分钟，玩家还以为是网络慢。
+   *
+   * 现在由 `config.autoRetry` 决定，默认 `false` —— 一次失败就是一次失败，
+   * 界面上给原因 + 重试按钮，由人决定。
+   *
+   * 注意下面三种 `*RetryLeft` **不受它控制**：那些不是"再来一次"，
+   * 而是"把这次请求改对了再发"（参数被拒的情形），关掉等于功能缺失。
+   */
+  const maxAttempts = stream ? 1 : (config.autoRetry === true ? RETRY_MAX_ATTEMPTS : 1);
 
   let lastErr: LlmError | null = null;
 

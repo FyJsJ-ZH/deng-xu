@@ -30,10 +30,18 @@ function makeServer(plan: { status: number; body: string }[]) {
 const OK = '{"choices":[{"message":{"content":"hello"}}]}'
 const servers: ReturnType<typeof makeServer>[] = []
 
-function cfg(port: number): LLMConfig {
+function cfg(port: number, autoRetry = true): LLMConfig {
   return {
     provider: 'custom', baseUrl: `http://127.0.0.1:${port}`, apiKey: 'k',
     narrativeModel: 'm', analysisModel: 'm', temperature: 0.7, showReasoning: false,
+    /*
+      ⚠️ 这个文件测的是**重试机制本身**，所以显式打开（2026-12）。
+
+      默认值已经是关 —— 玩家要求「自动重试功能关了，我自己手动重试」。
+      不显式打开的话，下面每条"重试到上限"的断言都会退化成"只发一次"。
+      「默认关」这件事由 `llm.autoRetry.test.ts` 单独钉住。
+    */
+    autoRetry,
   }
 }
 
