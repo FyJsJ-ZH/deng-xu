@@ -85,7 +85,7 @@ describe('世界卡 + 预设合并后的篇幅上限', () => {
   it('外部卡塞了极长的规则时仍然要被挡住（上限不是取消了，是抬到病态线）', () => {
     const huge = '规'.repeat(120000)
     const sys = buildNarrativeSystemPrompt(world({ rules: huge }), [], player, {})
-    const block = sys.slice(sys.indexOf('5. **世界规则'), sys.indexOf('### 核心原则'))
+    const block = sys.slice(sys.indexOf('5. **世界规则'), sys.indexOf('### 术语边界'))
     expect(block.length).toBeLessThan(40500)
     expect(block).toContain('已按篇幅截断')
   })

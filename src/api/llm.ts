@@ -1,4 +1,5 @@
 import { LlmError, classifyLlmError } from './llmErrors';
+import { applyRequestHooks, hasRequestHooks } from './requestHooks';
 /**
  * 通用 OpenAI 兼容 Chat Completions 封装
  *
@@ -862,8 +863,52 @@ export async function llmChat(opts: ChatOptions): Promise<any | Response> {
       noExtraSampling,
     });
 
+    /*
+      ── 插件钩子：发出去之前的最后一道（2026-12）──
+
+      玩家要的「跟酒馆一样的可导入插件」，作用点就在这里。
+
+      为什么放在 `fetch` 之前而不是让插件去包 `window.fetch`：两条路都通，
+      但这里拿得到**解析好的对象** —— 插件要拆一段开场白、往某条消息里插
+      padding，改 `json.messages[i].content` 比在字符串里做正则可靠一万倍。
+      `window.fetch` 那条路仍然留给酒馆原生脚本（它们只会那一招），
+      见 `plugins/runtime.ts`。
+
+      任何异常都退回原始请求：插件改不动就不改，这轮必须发得出去。
+    */
+    let sendUrl = url;
+    let sendHeaders = headers;
+    let sendBody = body;
+    if (hasRequestHooks()) {
+      try {
+        const hooked = await applyRequestHooks({
+          url,
+          headers: { ...headers },
+          body,
+          json: (() => {
+            try {
+              return JSON.parse(body);
+            } catch {
+              return undefined;
+            }
+          })(),
+          stream,
+          who: String(opts.model ?? ''),
+        });
+        sendUrl = hooked.url || sendUrl;
+        sendHeaders = hooked.headers || sendHeaders;
+        // 只有 json 被换过才重新序列化 —— 没换就原样发，省一次 30 KB 的 stringify
+        sendBody = hooked.json !== undefined && hooked.json !== null
+          && hooked.body === body
+          ? JSON.stringify(hooked.json)
+          : hooked.body || body;
+      } catch (err) {
+        console.warn('[plugins] 请求钩子出错，按原样发送：', err);
+      }
+    }
+
     try {
-      const response = await fetch(url, { method: 'POST', headers, body, signal });
+      const response = await fetch(sendUrl, { method: 'POST', headers: sendHeaders, body: sendBody, signal });
 
       if (response.ok) {
         if (stream) return response;
@@ -1325,6 +1370,18 @@ export async function testConnection(config: LLMConfig): Promise<void> {
  * `idleMs` 一个字节都没收到**时判定卡死；每收到一段就 `kick()` 重新计时。
  */
 export function watchIdle(idleMs: number, onTrip: () => void) {
+  /*
+    `idleMs <= 0` = **不限时**（2026-12）。
+
+    玩家原话：「本项目等待时间太短了，应该取消超时中断，毕竟我不知道是不是
+    已经在写但还没过来然后就被软件断了」。
+
+    他说得对：180 秒没动静就断，对慢一点的中转就是误杀 —— 而误杀的代价
+    是整轮白等。所以默认变成不限时，由玩家自己按「停止」。
+  */
+  if (!(idleMs > 0)) {
+    return { kick: () => { }, stop: () => { }, get idled() { return 0; }, get tripped() { return false; } };
+  }
   let timer: ReturnType<typeof setTimeout> | null = null;
   let tripped = false;
   let since = Date.now();
@@ -1362,6 +1419,11 @@ export async function withDeadline<T>(
   ms: number,
   label: string,
 ): Promise<T> {
+  // `ms <= 0` = 不限时（2026-12）。玩家要求别替他掐断：慢不等于死，
+  // 而且他要自己按「停止」而不是被系统断掉。
+  if (!(ms > 0)) {
+    return run(new AbortController().signal);
+  }
   const controller = new AbortController();
   let fired = false;
   const timer = setTimeout(() => { fired = true; controller.abort(); }, ms);

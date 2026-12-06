@@ -59,6 +59,57 @@ const NARRATIVE_IDLE_MS = 180_000
 const BULK_DEADLINE_MS = 600_000
 
 /**
+ * 玩家要「别替我掐断」时用的时限（2026-12）。
+ *
+ * 原话：「本项目等待时间太短了，应该取消超时中断，毕竟我不知道是不是
+ * 已经在写但还没过来然后就被软件断了」。
+ *
+ * 所以 `unlimitedWait`（默认开）时这两个都是 0 = **完全不设超时**。
+ * 前端本来就有「停止」按钮，由人决定什么时候放弃，比系统猜准得多。
+ */
+const NO_LIMIT = 0
+
+/** 按玩家设置挑时限：开了「不限时」就是 0 */
+function idleLimit(config: LLMConfig): number {
+  return config.unlimitedWait === false ? NARRATIVE_IDLE_MS : NO_LIMIT
+}
+function bulkLimit(config: LLMConfig): number {
+  return config.unlimitedWait === false ? BULK_DEADLINE_MS : NO_LIMIT
+}
+
+/*
+  ── 首字节的墙（2026-12）──────────────────────────────────────
+
+  玩家原话：「勾选等待不上限还是这样，修一下」，配了一张 524 截图。
+
+  「等待不上限」解决的是**我们这一侧**别把还在吐字的连接掐掉 ——
+  它管的是"流已经开始之后"。真实卡住的地方在流开始**之前**：
+
+  中转站挂在 Cloudflare 后面，`Proxy Read Timeout` 是 120 秒。
+  这 120 秒里上游一个字节都没回来，CF 直接把连接砍掉、回一个 524。那道墙
+  在别人的 CDN 上，客户端碰不到 —— 所以那个开关开不开，结果都一样。
+
+  能做的是**抢先一步自己认输**：等到 100 秒还没首字节，就主动断开，
+  说清楚"是上游没吐字"，而不是让玩家在第 120 秒收到一条英文错误页。
+
+  为什么不更短：有些模型确实要想一分多钟才开写，提前太多会打断本来能成的请求。
+  为什么不正好 120：卡在墙上会两头都不确定 —— 这次到底是我们断的还是它断的。
+
+  本地端点不设限：一台自己机器上的 70B 也要想很久才开写，
+  而它前面根本没有 CDN 会砍连接（`isLocalEndpoint`）。
+*/
+const FIRST_BYTE_MS = 100_000
+
+function isLocalEndpoint(baseUrl: string): boolean {
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(baseUrl || '')
+}
+
+function firstByteLimit(config: LLMConfig): number {
+  if (isLocalEndpoint(config.baseUrl)) return NO_LIMIT
+  return FIRST_BYTE_MS
+}
+
+/**
  * 空回重试时追加给模型的那一句话（2026-11）。
  *
  * 只在"服务商回了个没有正文的壳"之后、**同一次重试请求里**出现：
@@ -1603,7 +1654,7 @@ export function useGameEngine(): GameEngineReturn {
               signal,
               ...(activeSampling ? { sampling: activeSampling } : {}),
             }),
-            BULK_DEADLINE_MS,
+            bulkLimit(config),
             '叙事请求（整段返回）',
           )
           const content = extractContent(res)
@@ -1640,18 +1691,57 @@ export function useGameEngine(): GameEngineReturn {
           整段返回 —— 那条路本来就有，见下面 `streamFailure`。
         */
         const streamCtl = new AbortController()
-        const streamIdle = watchIdle(NARRATIVE_IDLE_MS, () => streamCtl.abort())
 
-        const streamResponse = await llmChat({
-          messages,
-          config,
-          model: config.narrativeModel,
-          stream: true,
-          maxTokens: narrativeMaxTokens,
-          prefill: prefillOn,
-          signal: streamCtl.signal,
-          ...(activeSampling ? { sampling: activeSampling } : {}),
-        }) as Response
+        /*
+          ── 首字节看门狗 ──
+
+          和下面那个 `streamIdle` 是两块表，别混：这一段管"连接建立了但上游
+          一句话都不说"，`streamIdle` 管"说了一半不说了"。前者是网关的锅
+          （见 `firstByteLimit`），后者是上游卡住的锅。
+
+          首字节到了就立刻把它拆掉，之后只看 `streamIdle` ——
+          想很久才开写的模型只该被这条墙拦一次，一旦开写就不再计时。
+        */
+        let firstByteTripped = false
+        const firstByte = watchIdle(firstByteLimit(config), () => {
+          firstByteTripped = true
+          streamCtl.abort()
+        })
+
+        let streamResponse: Response
+        try {
+          streamResponse = await llmChat({
+            messages,
+            config,
+            model: config.narrativeModel,
+            stream: true,
+            maxTokens: narrativeMaxTokens,
+            prefill: prefillOn,
+            signal: streamCtl.signal,
+            ...(activeSampling ? { sampling: activeSampling } : {}),
+          }) as Response
+        } catch (err) {
+          if (firstByteTripped) {
+            /*
+              报一句能对着做的事。玩家已经试过"勾上等待不上限"了，
+              所以这里必须点明那个开关管不到这件事 —— 否则他只会再去翻一遍。
+            */
+            throw new LlmError({
+              kind: 'timeout',
+              retryable: false,
+              cdnTimeout: true,
+              message: `等了 ${Math.round(FIRST_BYTE_MS / 1000)} 秒，上游一个字节都没回来`,
+              hint: '再等下去，中转站前面的 CDN 会在 120 秒时直接把连接砍掉（那是 524）。'
+                + '已经替你先断了。能改的只有首字时间：换更快的模型档位、'
+                + '把「结算模型」换成一个不想事的、或者让这一轮读进去的东西少一点。',
+            })
+          }
+          throw err
+        } finally {
+          firstByte.stop()
+        }
+
+        const streamIdle = watchIdle(idleLimit(config), () => streamCtl.abort())
 
         const reader = streamResponse.body?.getReader()
         if (!reader) throw new Error('无法读取模型响应流')
@@ -1741,6 +1831,13 @@ export function useGameEngine(): GameEngineReturn {
         try {
           attempt = await requestNarrative(true)
         } catch (e) {
+          /*
+            ── 网关超时**不降级**（2026-12）──
+
+            换整段返回等于从零再等一轮 120 秒，然后大概率撞同一道墙。
+            这条错误本身已经写清了下一步该改什么，直接交上去更有用。
+          */
+          if (e instanceof LlmError && e.info.cdnTimeout) throw e
           // 流读到一半断了（Chrome 抛的就是一句 'network error'），或者不支持 SSE
           streamFailure = e
           streamBrokenRef.current = { key: streamKey, broken: true }
@@ -2163,7 +2260,7 @@ export function useGameEngine(): GameEngineReturn {
               thinking: 'off',
             })
           },
-          BULK_DEADLINE_MS,
+          bulkLimit(config),
           '数据结算（整段返回）',
         )
 

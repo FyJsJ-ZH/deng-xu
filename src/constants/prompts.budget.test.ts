@@ -109,7 +109,8 @@ describe('其它外部字段的上限', () => {
 
   it('★ 世界规则的安全闸是 40000 字符（卡 + 预设合并后的合计）', () => {
     const prompt = buildNarrativeSystemPrompt(world({ rules: '规'.repeat(120000) }), [], player)
-    const block = prompt.slice(prompt.indexOf('5. **世界规则'), prompt.indexOf('### 核心原则'))
+    // 切片终点改用「术语边界」——「核心原则」2026-12 已删，用它当锚会 slice(-1)
+    const block = prompt.slice(prompt.indexOf('5. **世界规则'), prompt.indexOf('### 术语边界'))
     expect(block.length).toBeLessThan(40500)
     expect(block).toContain('已按篇幅截断')
   })

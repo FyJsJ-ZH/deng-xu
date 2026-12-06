@@ -49,6 +49,9 @@ const HeroPresets = lazyWithRetry(() =>
 const PresetLibrary = lazyWithRetry(() =>
   import('@/components/PresetLibrary').then(m => ({ default: m.PresetLibrary }))
 )
+const PluginPanel = lazyWithRetry(() =>
+  import('@/components/PluginPanel').then(m => ({ default: m.PluginPanel }))
+)
 const TutorialModal = lazyWithRetry(() =>
   import('@/components/TutorialModal').then(m => ({ default: m.TutorialModal }))
 )
@@ -471,6 +474,18 @@ export function StartScreen() {
     )
   }
 
+  /*
+    插件页。懒加载 —— 里面要处理 1.8 MB 的脚本，不该让每个只来开局的人
+    都先付这笔下载。真正要用的人点一下，chunk 才来。
+  */
+  if (view.name === 'plugins') {
+    return (
+      <Suspense fallback={<ScreenLoading label="正在载入插件…" />}>
+        <PluginPanel onBack={() => navBack()} />
+      </Suspense>
+    )
+  }
+
   /** 主菜单视图：不渲染卡片墙，只有若干入口 */
   if (view.name === 'menu') {
     return (
@@ -502,6 +517,7 @@ export function StartScreen() {
             onLibrary={() => navPush({ name: 'library', intent: 'library' })}
             onHeroes={() => navPush({ name: 'heroes' })}
             onPresets={() => navPush({ name: 'presets' })}
+            onPlugins={() => navPush({ name: 'plugins' })}
             onOpenSettings={() => setApiKeyModalOpen(true)}
             onPickWorld={id => beginSetup(id)}
           />

@@ -69,6 +69,20 @@ export interface LlmErrorInfo {
   /** 服务端原始状态码（若有） */
   status?: number
   /**
+   * 这个超时是**网关那边**砍的，不是我们这边等的（2026-12）。
+   *
+   * 玩家原话：「勾选等待不上限还是这样，修一下」—— 截图里是 Cloudflare 的
+   * `The origin web server did not return a complete response within the
+   * 120-second Proxy Read Timeout window.`
+   *
+   * 「等待不上限」管的是**我们这一侧**掐不掐；那道 120 秒的墙在 CDN 上，
+   * 客户端碰不到。所以撞上它的时候必须说清楚"不是你设置错了"，
+   * 否则玩家会一直去翻那个开关。
+   *
+   * 同时也用来做一件事：**别降级重试**。走非流式再发一遍，等于再从零等 120 秒。
+   */
+  cdnTimeout?: boolean
+  /**
    * 服务商允许的输出上限（仅 `kind === 'max_tokens'` 时会有）。
    *
    * 来源是报错正文里的那个数字，不是我们猜的 —— 各家差得很远
@@ -588,12 +602,31 @@ export function classifyLlmError(
       raw,
     }
   }
-  if (status === 524) {
+  /*
+    ── 网关的 120 秒（2026-12）──────────────────────────────────
+
+    玩家截图原文：
+      `The origin web server did not return a complete response within the
+       120-second Proxy Read Timeout window. The connection was established,
+       but the origin took too long to respond.`
+
+    这条以前被归到通用 5xx / timeout，玩家看完还是不知道该怎么办，
+    因为**他刚刚已经把「等待不上限」勾上了**，读起来像"设置没生效"。
+
+    事实是：那个开关管的是我们这一侧掐不掐，这道墙在 CDN 上，改客户端碰不到。
+    所以这里单独认出来（`cdnTimeout: true`），主句直说不是他的设置问题，
+    并且让上层**不要降级重试** —— 换非流式再发一遍，等于从零再等 120 秒。
+  */
+  const cfTimeout = /120[\s-]*second\s+Proxy\s+Read\s+Timeout/i.test(raw)
+    || /Proxy\s+Read\s+Timeout/i.test(raw)
+  if (status === 524 || (cfTimeout && status >= 500)) {
     return {
-      kind: 'timeout', retryable: true, status,
-      message: serverMsg || '网关等待后端超时（524）',
-      hint: 'Cloudflare 这类网关等不到上游。首字迟迟不来时最常撞上这个 —— '
-        + '换更快的模型档位，或者把「结算模型」换成一个不想事的',
+      kind: 'timeout', retryable: true, status, cdnTimeout: true,
+      message: '网关等了 120 秒没等到上游的第一个字节，把连接掐了（524）',
+      hint: '这条不是你的网络问题，也不是「等待不上限」没生效 —— '
+        + '那个开关管的是本应用掐不掐，这道 120 秒的墙在中转站的 CDN 上，客户端碰不到。'
+        + '能改的只有首字时间：换更快的模型档位；把「结算模型」换成一个不想事的；'
+        + '或者把这一轮读进去的东西变少（历史越长、人物卡越大，首字越慢）',
       raw,
     }
   }

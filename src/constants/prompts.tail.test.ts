@@ -135,7 +135,8 @@ describe('加固层：搬到 tail，且排在预设之后', () => {
       turnSeed: 't3|w1',
     })
     expect(tail).toContain('【尺度】')
-    expect(tail.trimEnd().endsWith('不跳时间。')).toBe(true)
+    // 结尾改过措辞：笔法禁令已经不在 system 里了，这条收在"没有任何地方设限"
+    expect(tail.trimEnd().endsWith('设限。')).toBe(true)
     // 顺序：格式优先 → 尺度
     expect(tail.indexOf('【尺度】')).toBeGreaterThan(tail.indexOf('【格式优先】'))
   })

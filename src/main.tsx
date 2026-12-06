@@ -3,10 +3,23 @@ import ReactDOM from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
 import { useUIStore } from './stores/ui'
+import { bootstrapPlugins } from './plugins/runtime'
 
 // 告诉 index.html 里的白屏守卫：应用已经挂载成功，不要再显示「页面没有渲染出来」。
 // @ts-ignore
 window.__APP_MOUNTED__ = true
+
+/*
+  ── 插件必须在第一次请求之前跑完 ──
+
+  它们要做的事几乎只有一件：包住 `window.fetch` 改请求体。
+  晚一步就白装 —— 所以这里不 await（不能为了 1.85 MB 的脚本拖慢首屏），
+  但要抢在 React 渲染之前**发起**：IndexedDB 读几百毫秒，而玩家点进
+  一局游戏至少要几秒，中间这段空档正好够。
+
+  跑挂了不影响启动：`bootstrapPlugins` 自己吞异常，只记在插件面板上。
+*/
+void bootstrapPlugins()
 
 // 应用真的跑起来了 → 清掉守卫的"自动重载"计数，
 // 这样以后（比如半小时后 surge 又抽风）还能再享受自愈机会。
@@ -45,15 +58,28 @@ if (import.meta.env.DEV) {
     import('./stores/session'),
     import('./stores/library'),
     import('./stores/nav'),
-  ]).then(([ui, game, session, library, nav]) => {
+    import('./plugins/runtime'),
+    import('./plugins/registry'),
+    import('./plugins/import'),
+  ]).then(([ui, game, session, library, nav, pluginRuntime, pluginRegistry, pluginImport]) => {
     Object.assign(window, {
       __uiStore: ui.useUIStore,
       __gameStore: game.useGameStore,
       __sessionStore: session.useSessionStore,
       __libraryStore: library.useLibraryStore,
       __navStore: nav.useNavStore,
+      /*
+        插件三件套（2026-12）。走查脚本靠它验证"导入 → 执行"这条链 ——
+        没有这个入口，`scripts/checks/plugin-import.mjs` 就只能靠点界面，
+        而文件选择框是 CDP 最难驱动的那一块。
+      */
+      __plugins: {
+        ...pluginRuntime,
+        ...pluginRegistry,
+        importPluginFile: pluginImport.importPluginFile,
+      },
     })
-    console.log('[dev] store 已挂到 window：__uiStore / __gameStore / __sessionStore / __libraryStore / __navStore')
+    console.log('[dev] store 已挂到 window：__uiStore / __gameStore / __sessionStore / __libraryStore / __navStore / __plugins')
   })
 }
 

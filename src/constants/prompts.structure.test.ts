@@ -57,10 +57,12 @@ const promptOf = (world: WorldCard, chars: Parameters<typeof buildNarrativeSyste
 describe('照搬原作 · 那些必须逐字保留的段落', () => {
   const sys = promptOf(mkWorld())
 
-  it('★ 开场三行是原作的（纯叙事生成器 / 不关心数值 / 天气工厂）', () => {
-    expect(sys).toContain('由“天气工厂”风格驱动的**纯叙事生成器**')
+  it('★ 开场是干净的叙事生成器，不带本作的文风标签', () => {
+    expect(sys).toContain('你是叙事生成器')
     expect(sys).toContain('运行文字冒险游戏《测试世界》')
     expect(sys).toContain('你**完全不需要**关心游戏的数值、状态或逻辑判断')
+    // 2026-12：显式把笔法让给预设 —— 这句话本身就是「别自带文风」的开关
+    expect(sys).toContain('一律听下面提供的预设')
   })
 
   it('★ 世界观设定的四条骨架（世界 / 人物 / 关系 / 知识）', () => {
@@ -73,38 +75,39 @@ describe('照搬原作 · 那些必须逐字保留的段落', () => {
     expect(sys).toContain('而不仅仅是一个结果')
   })
 
-  it('★ 核心原则：清晰第一，风格第二（原文一字不改）', () => {
-    expect(sys).toContain('### 核心原则：清晰第一，风格第二')
-    expect(sys).toContain('**你的首要任务是讲一个好懂的故事。**')
-    expect(sys).toContain('而不是在于让人读不懂的病句或过度堆砌的辞藻')
+  /*
+    ── 2026-12：本作自带的文风提示词全部删除 ──
+
+    玩家原话：「直接全部删除本项目自带的那种文风提示词，以后只需要用预设」。
+
+    删掉的是三块纯笔法段落（核心原则 / 动态指令优先级 / 写作协议）。
+    它们和预设抢方向盘 —— 预设说「照写不误」，它们说「清晰第一」，
+    隔着三万 token 同时在场，模型读哪句看运气。
+
+    下面这条测试是**反向锁**：谁哪天觉得「好像少了点味道」想把它们加回来，
+    这里会红。真要加，先读 `prompts.ts` 里那段说明。
+  */
+  it('★ 本作不再自带任何文风提示词（笔法只有一个来源：预设）', () => {
+    for (const gone of [
+      '### 核心原则',
+      '清晰第一，风格第二',
+      '### 动态指令优先级',
+      '### 写作协议',
+      '物理事实优先',
+      '节奏控制 (Pacing)',
+      '感官细节 (Sensory Details)',
+      '天气工厂',
+    ]) {
+      expect(sys, `不该再出现「${gone}」`).not.toContain(gone)
+    }
   })
 
-  it('★ 动态指令优先级：三档，且靠性相决定"改表现不改文风"', () => {
-    expect(sys).toContain('### 动态指令优先级')
-    expect(sys).toContain('**可读性 (Readability)**')
-    expect(sys).toContain('**章节指南 (Chapter Guide)**')
-    expect(sys).toContain('**不要改变叙事风格**')
-    expect(sys).toContain('**改变主角表现**')
-  })
-
-  it('★ 写作协议四条 + 每类的错误/正确对照', () => {
-    expect(sys).toContain('### 写作协议 (Writing Protocol)')
-    expect(sys).toContain('**物理事实优先 (Physics First)**')
-    expect(sys).toContain('**节奏控制 (Pacing)**')
-    expect(sys).toContain('**感官细节 (Sensory Details)**')
-
-    // 禁止直接提性相名，而且给了正反对照 —— 这是原作最有效的一条
-    expect(sys).toContain('**禁止直接提及性相名称**')
-    expect(sys).toContain('*错误*：“你感受到了灯相的理性。”')
-    expect(sys).toContain('*正确*：“冰冷的逻辑如手术刀般剖开了眼前的谎言')
-
-    // 物理事实优先的对照
-    expect(sys).toContain('*错误*：“光芒吞噬了理智。”')
-    expect(sys).toContain('*正确*：“刺眼的红光充满了房间，你不得不眯起眼睛。”')
-
-    // 纯叙事的正反对照（不许写 funds -1 / sanity -1）
-    expect(sys).toContain('*错误*：“你买下了这本书（funds -1）')
-    expect(sys).toContain('你把最后一枚银币拍在柜台上')
+  it('★ 留下来的只有「术语边界」—— 它管能不能提，不管怎么写', () => {
+    expect(sys).toContain('### 术语边界')
+    expect(sys).toContain('不要直接说出性相的名字')
+    expect(sys).toContain('不要输出游戏系统的日志')
+    // 正反对照（“你感受到了灯相的理性”那组）属于笔法示范，一起走了
+    expect(sys).not.toContain('你感受到了灯相的理性')
   })
 
   it('★ 剧情控制：严禁快进那一段（原文）', () => {

@@ -505,6 +505,53 @@ export function ApiKeyModal() {
           </span>
         </label>
 
+        {/*
+          ── 等待不设上限（2026-12，默认开）──
+
+          玩家原话：「本项目等待时间太短了，应该取消超时中断，毕竟我不知道是不是
+          已经在写但还没过来然后就被软件断了」。
+
+          之前给流式挂了 180 秒的空闲看门狗、给整段返回挂了 10 分钟死线。
+          对慢一点的中转，那是**误杀** —— 模型确实在想，只是还没吐字。
+        */}
+        <label className="flex items-start gap-2 text-sm text-text-secondary cursor-pointer">
+          <input
+            type="checkbox"
+            checked={draft.unlimitedWait !== false}
+            onChange={(e) => patch({ unlimitedWait: e.target.checked })}
+            className="accent-accent-lantern mt-1"
+          />
+          <span>
+            等待不设上限
+            <span className="block text-[10px] text-text-muted leading-relaxed mt-0.5">
+              默认勾上：不管它想多久都不替你断，什么时候放弃由你按「停止」。
+              取消勾选则流式 3 分钟没动静、整段 10 分钟没回来就报错。
+            </span>
+          </span>
+        </label>
+
+        {/*
+          ── App 内上游连接（只在 APK 里出现）──
+
+          APK 里请求要先经过 App 自己的转发器（那是绕开跨域的唯一办法），
+          真实地址和 Key 存在那一层。这一行就是进那里的入口。
+
+          放在这里而不是屏幕右下角：之前那个浮动齿轮和「重新生成」
+          「回到最新」叠在一起，三个按钮黏成一坨（2026-12 玩家截图）。
+        */}
+        {typeof window !== 'undefined' && (window as any).__DX_NATIVE__ && (
+          <button
+            type="button"
+            onClick={() => { window.location.href = '/setup'; }}
+            className="w-full text-left border border-accent-lantern/30 rounded px-3 py-2 hover:bg-accent-lantern/10 transition-colors"
+          >
+            <span className="text-xs text-accent-lantern">App 内上游连接…</span>
+            <span className="block text-[10px] text-text-muted leading-relaxed mt-0.5">
+              真实的中转地址和 Key 在那边填。这一页的「接口地址」保持 <span className="font-mono">/v1</span> 不用改。
+            </span>
+          </button>
+        )}
+
         {/* 状态与操作 */}
         {status === 'success' && (
           <p className="text-xs text-accent-edge">连接成功，配置可用。</p>

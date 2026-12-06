@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  Play, BookOpen, Library, Settings, ChevronRight, ScrollText, Sparkles, Clock, X, UserRound, Feather,
+  Play, BookOpen, Library, Settings, ChevronRight, ScrollText, Sparkles, Clock, X, UserRound, Feather, Puzzle,
 } from 'lucide-react'
 import { useGameStore } from '@/stores/game'
 import { useSessionStore } from '@/stores/session'
 import { useLibraryStore } from '@/stores/library'
 import { useUIStore } from '@/stores/ui'
 import { listRecent, forgetPlay, relativeTime, type RecentPlay } from '@/utils/recentPlays'
+import { getPluginList, subscribePlugins } from '@/plugins/registry'
 
 /**
  * 主菜单 —— 打开网站后的第一屏。
@@ -29,13 +30,15 @@ export interface MainMenuProps {
   onHeroes: () => void
   /** 打开「叙事预设」——换文风 / 写作规则，全局生效 */
   onPresets: () => void
+  /** 打开「插件」——导入酒馆扩展脚本，改请求本身 */
+  onPlugins: () => void
   onOpenSettings: () => void
   /** 点「最近玩过」里的某一条 → 直接用它开局 */
   onPickWorld: (worldId: string) => void
 }
 
 export function MainMenu({
-  onContinue, onNewGame, onWorldbook, onLibrary, onHeroes, onPresets, onOpenSettings, onPickWorld,
+  onContinue, onNewGame, onWorldbook, onLibrary, onHeroes, onPresets, onPlugins, onOpenSettings, onPickWorld,
 }: MainMenuProps) {
   const world = useSessionStore(s => s.world)
   const history = useGameStore(s => s.history)
@@ -78,6 +81,14 @@ export function MainMenu({
       : activePreset
         ? `启用中：${activePreset.name}`
         : `未启用（${narrativePresets.length} 份可选）`
+
+  /*
+    插件数量的订阅。这个东西住在 IndexedDB 里，和本作其它配置不是一个存储层，
+    所以只能订阅它自己的变更 —— 装完一个回到主菜单，数字要跟着变，
+    否则玩家会以为没装上。
+  */
+  const [pluginCount, setPluginCount] = useState(() => getPluginList().length)
+  useEffect(() => subscribePlugins(() => setPluginCount(getPluginList().length)), [])
 
   /**
    * 「最近玩过」。
@@ -238,6 +249,21 @@ export function MainMenu({
           desc={presetDesc}
           onClick={onPresets}
           delay={0.35}
+        />
+        {/*
+          插件单列一格，不并进「叙事预设」——
+          两者常被当成同一件事，但它们动的是请求的两个不同部位：
+          预设加字，插件在发出去之前改请求体。分开摆，才不会有人
+          把酒馆扩展脚本丢进预设页再问为什么没反应。
+        */}
+        <MenuCard
+          icon={<Puzzle size={18} className="text-text-muted" />}
+          title="插件"
+          desc={pluginCount === 0
+            ? '导入酒馆扩展脚本（拆词 / 防路由那一类）'
+            : `已装 ${pluginCount} 个`}
+          onClick={onPlugins}
+          delay={0.4}
         />
       </div>
 
