@@ -69,8 +69,8 @@ function ScreenLoading({ label }: { label: string }) {
   )
 }
 
-import { downloadFile, readFileAsText, timestampSuffix } from '@/utils/files'
-import type { CardBundle, WorldCard } from '@/types/cards'
+import { parseCardFile } from '@/utils/cardImport'
+import { downloadFile, timestampSuffix } from '@/utils/files'
 
 /**
  * 卡库首页
@@ -79,7 +79,7 @@ import type { CardBundle, WorldCard } from '@/types/cards'
  * 现在它是一张张「世界卡」的卡片墙：任何题材都只是库里的一个条目。
  */
 export function StartScreen() {
-  const { worlds, loaded, loadError, loadWorlds, deleteWorld, duplicateWorld, importWorlds } = useLibraryStore()
+  const { worlds, loaded, loadError, loadWorlds, deleteWorld, duplicateWorld, importWorlds, saveNarrativePreset } = useLibraryStore()
   const { isCardEditorOpen, setCardEditorOpen: setCardEditorOpenRaw, setEditingWorldId, setApiKeyModalOpen, showTutorial, setShowTutorial, llm, pendingSetup, setPendingSetup } = useUIStore()
   const { resetGame, startGame, resumeGame, isGameStarted } = useGameStore()
   const clearSession = useSessionStore(s => s.clearSession)
@@ -410,40 +410,55 @@ export function StartScreen() {
 
   // —— 导入 / 导出 ——
 
+  /**
+   * 导入：这里和页面底部的「导入世界包」走同一条路。
+   *
+   * ⚠️ 2026-12 修的是**入口不一致**，不是解析。
+   *
+   * 玩家截图里的报错是「没有识别到世界卡」，而他手里是一本 SillyTavern
+   * 世界书 —— 页面底部那个按钮明明认得。两个按钮长得一样、隔了两屏，
+   * 玩家不可能知道该按哪个，这就是 bug。
+   *
+   * 现在识别逻辑只有一份（`utils/cardImport.ts`），两边都调它。
+   * 这个函数只负责"往哪个 store 写"和"怎么把话说给玩家听"。
+   */
   const handleImport = async (files: FileList | null) => {
     if (!files?.length) return
-    const collected: WorldCard[] = []
-    let failed = 0
+
+    const messages: string[] = []
+    const failed: string[] = []
+    let totalWorlds = 0
 
     for (const file of Array.from(files)) {
       try {
-        const text = await readFileAsText(file)
-        const parsed = JSON.parse(text)
-
-        // 支持三种形态：单卡、卡包 bundle、卡数组
-        if (parsed && typeof parsed === 'object' && parsed.format === 'pale-notes-bundle') {
-          const bundle = parsed as CardBundle
-          if (bundle.world) collected.push(bundle.world)
-          else failed++
-        } else if (Array.isArray(parsed)) {
-          collected.push(...parsed.filter((w: any) => w && typeof w === 'object' && w.title))
-        } else if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string') {
-          collected.push(parsed as WorldCard)
-        } else {
-          failed++
+        const parsed = await parseCardFile(file)
+        if (parsed.kind === 'error') {
+          failed.push(`${file.name}：${parsed.message}`)
+          continue
         }
-      } catch {
-        failed++
+        if (parsed.kind === 'preset') {
+          // 预设进叙事预设库，不进卡片墙 —— 它管"怎么写"，不管"写什么"
+          await saveNarrativePreset(parsed.preset)
+          messages.push(parsed.message)
+          continue
+        }
+        const imported = await importWorlds(parsed.worlds)
+        totalWorlds += imported.length
+        messages.push(parsed.message + (parsed.note ? ' ' + parsed.note : ''))
+      } catch (e) {
+        failed.push(`${file.name}：${(e as Error)?.message || e}`)
       }
     }
 
-    if (!collected.length) {
-      flash('导入失败：没有识别到世界卡（请选择导出的 .world.json 或卡包文件）。')
+    if (!messages.length) {
+      flash(`导入失败：${failed[0] || '没有可导入的内容'}`)
       return
     }
-
-    const imported = await importWorlds(collected)
-    flash(`已导入 ${imported.length} 张世界卡${failed ? `，${failed} 个文件无法识别` : ''}。`)
+    // 一次只显示一句：第一条永远是"刚发生了什么"，后面的用计数带过
+    const head = messages.length === 1
+      ? messages[0]!
+      : `${messages[0]}　（共 ${messages.length} 个文件、${totalWorlds} 个世界）`
+    flash(failed.length ? `${head}　｜　${failed.length} 个文件没进来：${failed[0]}` : head)
   }
 
   const handleExportAll = () => {

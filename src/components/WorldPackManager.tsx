@@ -1,13 +1,10 @@
 import { useRef, useState } from 'react'
 import { Package, PackagePlus, Check, X, AlertTriangle, Download } from 'lucide-react'
 import { useLibraryStore } from '@/stores/library'
-import { exportPack, importPackFile } from '@/utils/worldPack'
+import { exportPack } from '@/utils/worldPack'
+import { parseCardFile } from '@/utils/cardImport'
 import { collectSave } from '@/utils/saveFile'
-import { parseWorldbook, worldbookToPack } from '@/utils/worldbook'
-import { fromSillyTavernLorebook, isSillyTavernLorebook, toSillyTavernLorebook } from '@/utils/stLorebook'
-import { isSillyTavernPreset, stPresetToNarrativePreset } from '@/utils/stPreset'
-import { readStCardFromPng } from '@/utils/pngCard'
-import { stCardToWorld } from '@/utils/stCardToWorld'
+import { toSillyTavernLorebook } from '@/utils/stLorebook'
 import { downloadFile, safeFilename, timestampSuffix } from '@/utils/files'
 
 /**
@@ -121,180 +118,39 @@ export function WorldPackManager() {
     }
   }
 
+  /**
+   * 导入：和卡片墙顶部那个 ↑ 按钮走同一条路（2026-12）。
+   *
+   * 识别逻辑现在只有一份（`utils/cardImport.ts`）。这里只负责
+   * "往哪个 store 写" —— 世界走 `importWorlds`，预设走 `saveNarrativePreset`。
+   *
+   * 抽出去的理由很实在：这两个入口原先各写了一套，于是同一份
+   * SillyTavern 世界书从下面能进、从上面进不去，玩家报成"导入有 bug"。
+   */
   const handleImport = async (file: File | undefined) => {
     if (!file) return
 
-    // 先看是不是世界书 —— 两者都是 JSON，靠 format 字段区分，
-    // 让用户不必先分辨自己手里是哪种文件该走哪个按钮
-    /*
-      ⚠️ 先按**字节**读，不按 `text()` 读。
-      因为 ST 的"重设定卡"是 **PNG**：JSON 被 base64 塞在图片的 tEXt chunk 里，
-      `file.text()` 得到的是一堆解码失败的二进制，`JSON.parse` 直接抛。
-      而本作此前只认 JSON —— 这类卡等于**整批进不来**，报错还只有一句
-      "文件不是合法 JSON"，玩家完全看不出发生了什么。
+    const parsed = await parseCardFile(file)
+    if (parsed.kind === 'error') {
+      setMsg({ kind: 'err', text: parsed.message })
+      return
+    }
 
-      2026-11 第二十六轮：加一条 PNG 卡通道（见 utils/pngCard.ts）。
-      实测那张卡 `description` 是空的，226 条、26 万字的设定全在 `character_book` 里。
-    */
-    const buf = await file.arrayBuffer()
-    let raw: unknown = null
+    if (parsed.kind === 'preset') {
+      try {
+        await saveNarrativePreset(parsed.preset)
+        setMsg({ kind: 'ok', text: parsed.message })
+      } catch (e) {
+        setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
+      }
+      return
+    }
+
     try {
-      raw = JSON.parse(new TextDecoder().decode(buf))
-    } catch {
-      // 不是 JSON —— 可能是 PNG 角色卡
-      const card = readStCardFromPng(buf)
-      if (!card) {
-        setMsg({
-          kind: 'err',
-          text: '这个文件既不是合法 JSON，里面也没有 SillyTavern 的角色卡数据。'
-            + '（WebP / JPEG **存不了**卡数据 —— 那只是一张图，不是卡。）',
-        })
-        return
-      }
-
-      /*
-        **卡片走"完整世界卡"这条路**（2026-11 第二十八轮）。
-
-        原先这里只是把 `character_book` 交给 `fromSillyTavernLorebook`，
-        得到的是"一本设定集"：有 worldLore，但角色表是空的、没有属性、
-        没有出身、没有物品 —— 玩家点开始会发现只能读设定，玩不起来。
-
-        而这类卡的原作者其实把属性、资源、人物档案全写在 `[initvar]` 里了。
-        `stCardToWorld` 就是读那张表，把它翻成灯叙的字段。
-      */
-      const converted = stCardToWorld(card)
-      if (!converted) {
-        setMsg({
-          kind: 'err',
-          text: '这张 SillyTavern 角色卡里的世界书是空的（条目都被停用或没有正文）。',
-        })
-        return
-      }
-      try {
-        await importWorlds([converted.world])
-        const s = converted.stats
-        setMsg({
-          kind: 'ok',
-          text: `已转换：《${converted.world.title}》—— `
-            + `${s.characters} 个角色、${s.attributes} 项属性、${s.resources} 条资源、`
-            + `${s.backgrounds} 个出身槽、${s.items} 件物品、${s.lores} 条设定。`
-            + (s.attributes > 0 ? '机制层已开启，开局可以分配属性点。' : '')
-            + (s.dropped.length ? `　（跳过变量系统 ${s.dropped.length} 条）` : ''),
-        })
-      } catch (e) {
-        setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
-      }
-      return
-    }
-
-    /*
-      SillyTavern 世界书优先判：它没有 `format` 字段，只能靠形状认
-      （`{ entries: [...] }`、entries 为对象 map、或角色卡里的 character_book）。
-      放在前面免得它掉进下面"既不是世界书也不是世界包"的报错里。
-    */
-    if (isSillyTavernLorebook(raw)) {
-      const world = fromSillyTavernLorebook(raw)
-      if (!world) {
-        setMsg({ kind: 'err', text: '这份 SillyTavern 世界书里没有可用的条目（条目内容与标题都是空的）' })
-        return
-      }
-      try {
-        const imported = await importWorlds([world])
-        setMsg({
-          kind: 'ok',
-          text: `已导入 SillyTavern 世界书《${world.title}》：新增 ${imported.length} 个世界，`
-            + `${world.lores.length} 条知识条目。`
-            + '注意：ST 的**关键词触发在本作不生效** —— 这些条目会全量注入提示词，'
-            + '触发词只作为「触发词：…」一行留在条目正文里备查。',
-        })
-      } catch (e) {
-        setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
-      }
-      return
-    }
-
-    /*
-      ⚠️ **SillyTavern 的「预设」和「世界书」是两样东西**（2026-11 第二十五轮）。
-
-      玩家拖进来两个 `.json`，说"下了两个世界书，发现不兼容"。那两个文件里
-      一条世界设定都没有 —— 它们是 ST 的 completion preset
-      （`temperature` / `prompts[]` / `prompt_order`），写的是"**怎么写**"，
-      不是"写什么"。而本作的世界书装的是后者。所以"不兼容"不是坏了，是拿 A 当 B。
-
-      但玩家的诉求是真的：想用上。
-
-      ── 第二十九轮改道 ──
-      上一版把它转成**世界卡**塞进卡片库，于是它跟真世界混在一张卡片墙上，
-      点进去开一局发现世界是空的；而且世界卡是"一局一个"，换世界就得重做一遍。
-
-      玩家自己的说法更准：「或许可以像世界书或卡片库一样，存储预设并可切换」。
-      所以现在存进**叙事预设库**（`narrativePresets`）：全局只启用一份，
-      叠加在**当前世界**上 —— 换世界不丢文风，换文风不改世界卡。
-      入口在「主菜单 → 叙事预设」，那边也能直接导入。
-    */
-    if (isSillyTavernPreset(raw)) {
-      const preset = stPresetToNarrativePreset(raw, file.name)
-      if (!preset) {
-        setMsg({
-          kind: 'err',
-          text: '这是一份 SillyTavern 提示词预设，但里面的条目全是停用的或空的 —— 没有可转换的内容。'
-            + '（预设的条目在 ST 里用开关控制，去 ST 里打开再导出一次即可。）',
-        })
-        return
-      }
-      try {
-        await saveNarrativePreset(preset)
-        const c = preset.counts
-        setMsg({
-          kind: 'ok',
-          text: `这是一份 SillyTavern **提示词预设**（不是世界书），已存进「叙事预设」并自动启用：`
-            + `《${preset.name}》${c.total} 条启用条目 —— 规则 ${c.rules} 条、文风 ${c.style} 条、`
-            + `其余 ${c.other} 条只存档不注入。下一轮生成即生效。`
-            + '它管"怎么写"、不管"写什么"，所以不会出现在卡片墙上；'
-            + '要关掉或换一份，去主菜单 →「叙事预设」。',
-        })
-      } catch (e) {
-        setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
-      }
-      return
-    }
-
-    const fmt = (raw as any)?.format
-    if (fmt === 'deng-xu-worldbook') {
-      const book = parseWorldbook(raw)
-      if (!book.ok) {
-        setMsg({ kind: 'err', text: book.error || '世界书校验失败' })
-        return
-      }
-      try {
-        // 转成世界包再走同一条导入通道 —— 不另写一套合并逻辑
-        const asPack = worldbookToPack(book.book!)
-        const imported = await importWorlds(asPack.worlds)
-        setMsg({
-          kind: 'ok',
-          text: `已导入世界书《${book.book!.title}》：新增 ${imported.length} 个世界。`
-            + (book.summary ? '（' + book.summary + '）' : ''),
-        })
-      } catch (e) {
-        setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
-      }
-      return
-    }
-
-    const r = await importPackFile(file)
-    if (!r.ok) {
-      setMsg({ kind: 'err', text: r.error || '导入失败' })
-      return
-    }
-    try {
-      // 复用 store 的导入：它会为撞车的 id 生成新 id，不会覆盖你本地的卡
-      const imported = await importWorlds(r.worlds || [])
-      const chars = (r.worlds || []).reduce((n, w) => n + ((w.characters || []).length), 0)
+      await importWorlds(parsed.worlds)
       setMsg({
         kind: 'ok',
-        text: `导入完成：新增 ${imported.length} 个世界（含 ${chars} 张角色卡）。`
-          + '若与原卡片 id 相同，已自动分配新 id 而不会覆盖你的卡。'
-          + (r.note ? '　' + r.note : ''),
+        text: parsed.message + (parsed.note ? ' ' + parsed.note : ''),
       })
     } catch (e) {
       setMsg({ kind: 'err', text: `写入失败：${(e as Error)?.message || e}` })
