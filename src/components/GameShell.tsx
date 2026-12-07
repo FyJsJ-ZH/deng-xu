@@ -170,6 +170,7 @@ export function GameShell() {
     currentOptions,
     streamingContent,
     streamingReasoning,
+    streamFallback,
     debugDataInput,
     debugDataOutput,
     isInputAllowed,
@@ -182,6 +183,27 @@ export function GameShell() {
     restartOpening,
     canRestartOpening,
   } = useGameEngine()
+
+  /*
+    ── 这一轮已经等了多久（2026-12）──
+
+    玩家截图里，出错的时刻界面只显示「本轮 —」—— 他不知道刚才等了 30 秒
+    还是 3 分钟。而"等了多久"正是他判断"该继续等还是该关掉插件/换模型"
+    的唯一依据。
+
+    这个计数器不猜任何东西，就是秒表：`isProcessing` 一开就走，
+    一关就归零。超过 45 秒变琥珀色 —— 那时已经比正常回合慢了一倍多。
+  */
+  const [waitSecs, setWaitSecs] = useState(0)
+  useEffect(() => {
+    if (!isProcessing) { setWaitSecs(0); return }
+    const t0 = Date.now()
+    setWaitSecs(0)
+    const id = window.setInterval(() => {
+      setWaitSecs(Math.round((Date.now() - t0) / 1000))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [isProcessing])
 
   /*
     手机浮层状态放在 ui store 里（见 stores/ui.ts 的说明）：
@@ -485,6 +507,44 @@ export function GameShell() {
             )}
           </span>
           <span className="opacity-40">|</span>
+          {/*
+            等待计时。放在这一条里而不是叙事区：它属于"这一轮的成本/状态"，
+            和上面那两个数字是同一类信息。
+
+            45 秒变琥珀、90 秒加一句人话 —— 那两个门槛来自实测：
+            正常回合 10~40 秒，超过 90 秒基本就是上游卡住了（或者首字迟迟不来）。
+          */}
+          {isProcessing && (
+            <>
+              <span
+                className={
+                  waitSecs >= 90 ? 'text-red-400'
+                    : waitSecs >= 45 ? 'text-amber-400'
+                      : 'text-text-secondary'
+                }
+                title="这一轮从发出到现在的时间。超过 90 秒通常意味着上游没在吐字。"
+              >
+                等待 {waitSecs}s
+                {waitSecs >= 90 && '（上游可能卡住了）'}
+              </span>
+              {/*
+                为什么这一轮的字不是一个个蹦出来的（2026-12）。
+
+                玩家报「有时候流式失效」—— 他看得见现象，但界面上一句话都没有，
+                只能怀疑是不是坏了。这里说清：上一轮流式断了，正在用整段返回，
+                过一会儿会自己重新试流式（冷却 30 秒 / 2 分钟 / 10 分钟三档）。
+              */}
+              {streamFallback && (
+                <span
+                  className="text-amber-400"
+                  title="上一轮流式连接断了，这一轮改用整段返回（字会一次性出现）。过一会儿会自动重新试流式。"
+                >
+                  非流式
+                </span>
+              )}
+              <span className="opacity-40">|</span>
+            </>
+          )}
           <span
             className="cursor-pointer hover:text-text-secondary"
             title={`${tokenTooltip(sessionUsage, '本局累计（从开局算起，刷新后仍然保留）', llm.provider, llm.narrativeModel)}${costHint(sessionTokens)}\n点击清零重新统计`}

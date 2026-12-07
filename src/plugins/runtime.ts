@@ -30,6 +30,42 @@ const runResult = new Map<string, { ok: boolean; error?: string; ms: number }>()
 let booted = false
 let bootPromise: Promise<void> | null = null
 
+/**
+ * 全局总闸（2026-12）。
+ *
+ * ## 为什么需要它
+ *
+ * 玩家截图里连着四次 524、一次 503，模型是 `gemini-4-argon-high`，
+ * 而插件面板上写着「工具+排版协同已注入」。这两件事之间有没有因果，
+ * **不看日志判断不出来** —— 但排查时必须能一分钟内把它排除掉。
+ *
+ * 原来的做法是进插件页一个个点开关，然后刷新；而"关掉要刷新才生效"
+ * 这条规则本身就会让人怀疑自己没关干净。
+ *
+ * 一个总闸把这件事压缩成一次点击 + 一次刷新。
+ *
+ * ## 为什么存在 localStorage 而不是 IndexedDB
+ *
+ * 它是个**开关**，不是数据。APK 那边有个 `ls-backup.json` 会镜像
+ * localStorage，出问题时它能跟着一起被备份出来 —— 排查时有用。
+ */
+const DISABLED_KEY = 'pale-notes-plugins-off'
+
+export function pluginsDisabled(): boolean {
+  try {
+    return localStorage.getItem(DISABLED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setPluginsDisabled(off: boolean): void {
+  try {
+    if (off) localStorage.setItem(DISABLED_KEY, '1')
+    else localStorage.removeItem(DISABLED_KEY)
+  } catch { /* 隐私模式下写不了，总闸退化成"这次会话有效" */ }
+}
+
 export function getRunResults(): ReadonlyMap<string, { ok: boolean; error?: string; ms: number }> {
   return runResult
 }
@@ -78,6 +114,15 @@ export function bootstrapPlugins(): Promise<void> {
   if (bootPromise) return bootPromise
   bootPromise = (async () => {
     installTavernShim()
+    /*
+      总闸关着就**只装 shim、不跑脚本**。
+      shim 还是要装：有些代码路径会摸 `window.SillyTavern` 确认在不在，
+      少一个全局对象会变成另一类报错，排查时反而更乱。
+    */
+    if (pluginsDisabled()) {
+      booted = true
+      return
+    }
     const list = await loadPluginList()
     for (const meta of list) {
       if (!meta.enabled) continue

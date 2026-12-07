@@ -3,7 +3,7 @@ import { useGameStore, countTurns, type GameState, type TokenUsage } from '@/sto
 import { useSessionStore } from '@/stores/session'
 import { useUIStore } from '@/stores/ui'
 import { useMetaStore } from '@/stores/meta'
-import { llmChat, extractContent, parseSseLine, suggestMaxTokens, suggestJsonMaxTokens, withThinkingReserve, isReasonerModel, isThinkingByDefault, willThink, watchIdle, withDeadline, type ChatMessage } from '@/api/llm'
+import { llmChat, extractContent, extractReasoning, parseSseLine, suggestMaxTokens, suggestJsonMaxTokens, withThinkingReserve, isReasonerModel, isThinkingByDefault, willThink, watchIdle, withDeadline, type ChatMessage } from '@/api/llm'
 import { parseModelJson } from '@/api/jsonRepair'
 import {
   buildNarrativePromptParts,
@@ -107,6 +107,27 @@ function isLocalEndpoint(baseUrl: string): boolean {
 function firstByteLimit(config: LLMConfig): number {
   if (isLocalEndpoint(config.baseUrl)) return NO_LIMIT
   return FIRST_BYTE_MS
+}
+
+/**
+ * 首字节超时的那条错误。
+ *
+ * 单拎出来是因为它在两处抛（race 的 reject 和 catch 的兜底），
+ * 措辞必须一致 —— 否则玩家看到的解释会随触发路径变化。
+ */
+function makeFirstByteError(cause: unknown): LlmError {
+  const secs = Math.round(FIRST_BYTE_MS / 1000)
+  return new LlmError({
+    kind: 'timeout',
+    retryable: false,
+    cdnTimeout: true,
+    message: `等了 ${secs} 秒，上游连响应头都没回`,
+    hint: '再等下去，中转站前面的 CDN 会在 120 秒时直接把连接砍掉（那就是 524）。'
+      + '这条不是你的网络问题，也不是「等待不上限」没生效 —— 那个开关管的是本应用掐不掐。'
+      + '能改的只有首字时间：换更快的模型档位、把「结算模型」换成一个不想事的、'
+      + '或者关掉插件试试（有些插件会往请求里塞额外的工具定义，上游可能直接卡住）。',
+    raw: cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause),
+  })
 }
 
 /**
@@ -475,6 +496,13 @@ interface GameEngineReturn {
   currentOptions: any[]
   streamingContent: string | null
   streamingReasoning: string | null
+  /**
+   * 这一轮降级成了整段返回（没走流式）。
+   *
+   * 只给界面用：玩家看得见"字不是一个个蹦出来的"，但没有解释就会
+   * 怀疑是不是坏了。工具栏据此显示一行小字。
+   */
+  streamFallback: boolean
   debugDataInput: string | null
   debugDataOutput: string | null
   isInputAllowed: boolean
@@ -527,6 +555,20 @@ let reasoningHintShown = false
 /** 诊断用：这一局到底收到过多少次 reasoning（调试面板/控制台可见） */
 export const reasoningStats = { chunks: 0 }
 
+/**
+ * 流式失败后的冷却时长（毫秒），按连续失败次数取。
+ *
+ * 1 次：30 秒 —— 偶发抖动，下一轮大概率就好了
+ * 2 次：2 分钟 —— 上游在抽风
+ * 3 次以上：10 分钟 —— 基本可以当作"这个端点不支持流式"
+ */
+const STREAM_BACKOFF_MS = [30_000, 120_000, 600_000]
+
+function streamCooldown(fails: number): number {
+  const idx = Math.max(0, Math.min(fails, STREAM_BACKOFF_MS.length) - 1)
+  return STREAM_BACKOFF_MS[idx] ?? 600_000
+}
+
 export function useGameEngine(): GameEngineReturn {
   // @ts-ignore 用于触发 UI 重渲染，实际读写都走 getState()
   const store = useGameStore()
@@ -542,19 +584,37 @@ export function useGameEngine(): GameEngineReturn {
   const [truncationWarning, setTruncationWarning] = useState<string | null>(null)
   const [streamingContent, setStreamingContent] = useState<string | null>(null)
   const [streamingReasoning, setStreamingReasoning] = useState<string | null>(null)
+  /**
+   * 这一轮是不是**没能用流式**（降级成整段返回了）。
+   *
+   * 玩家原话：「有时候流式失效」。他看得见的现象是"字突然不是一个个蹦出来的"，
+   * 但界面上没有任何东西解释这件事 —— 只能怀疑是不是坏了。
+   *
+   * 这个标志只用于显示（工具栏上一行小字），不参与任何决策。
+   */
+  const [streamFallback, setStreamFallback] = useState(false)
 
   /**
-   * 这一局里「流式叙事」是不是已经确定不可用（2026-11）。
+   * 这一局里「流式叙事」的状态。
    *
-   * 起因：Gemini 这类先想三十秒再开口的模型，SSE 首字节迟迟不来，
-   * 手机网络 / 中间代理会在空窗期把连接掐掉 —— 界面上就是 `network error`
-   * 或者「模型返回了空内容」。降级改用整段返回能解决，
-   * 但**每轮都先白试一次**等于每轮白等一个思考时间。
+   * ## 原来是"坏一次就永久关掉"（2026-11），2026-12 改成冷却
    *
-   * 所以记住是哪个（服务商|模型|地址）坏过：之后这一局直接走非流式，
-   * 换模型（键变了）自动重试流式。
+   * 旧行为：流式失败一次 → `broken: true` → **这一整局**都走非流式，
+   * 只有换模型/地址才复位。当时这么写是因为 Gemini 系走中转时流式
+   * **每次都断**，每轮白试一次等于白等一个思考时间。
+   *
+   * 但它把"偶发"当成了"必然"。玩家原话：「有时候流式失效」——
+   * 一次网络抖动、一次 524 之后，后面几十轮全都没流式了，
+   * 而且不会自己恢复。他只能靠重新开局把它弄回来。
+   *
+   * 现在按失败次数退避：1 次 30 秒、2 次 2 分钟、3 次以上 10 分钟。
+   * 偶发的那一次只挡住"紧接着的下一轮"，过一会儿就重新试；
+   * 真不支持流式的端点会稳定地失败三次，之后等于永久关闭 —— 效果和旧行为一样，
+   * 只是不会再因为一次抖动就献祭整局。
+   *
+   * 流式**成功一次**就清零：恢复的证据比失败的记忆更可信。
    */
-  const streamBrokenRef = useRef<{ key: string; broken: boolean }>({ key: '', broken: false })
+  const streamBrokenRef = useRef<{ key: string; fails: number; until: number }>({ key: '', fails: 0, until: 0 })
   /*
     ⚠️ 这里**故意没有**"本轮是第几轮"的 useState。
     轮次来自 `countTurns(history)` —— 它是唯一可信的来源：回溯会**真的截短历史**，
@@ -1658,11 +1718,29 @@ export function useGameEngine(): GameEngineReturn {
             '叙事请求（整段返回）',
           )
           const content = extractContent(res)
-          const reasoning = String(res?.choices?.[0]?.message?.reasoning_content ?? '')
+          /*
+            ⚠️ 非流式也要取思考链，且字段名一样多（2026-12）。
+
+            原来这里写死 `message.reasoning_content`。换成 `extractReasoning`
+            之后，`reasoning` / `thinking` / `thought` / `reasoning_details`
+            都能读出来 —— 玩家看到的"有时候没有思考链"，一半是流式没走成
+            掉到这条路上，另一半是这里的字段名对不上。
+          */
+          const reasoning = extractReasoning(res)
           if (res?.model) useGameStore.getState().recordResponseModel(String(res.model))
           // 一次性把全文交给界面：没有流，但至少比一直空白好
           if (content) setStreamingContent(content)
-          if (reasoning && config.showReasoning) setStreamingReasoning(reasoning)
+          /*
+            ⚠️ 不再判断 `config.showReasoning`（2026-12）。
+
+            那个开关的语义是**渲染层要不要显示**（`NarrativeView` 里的
+            `hasReasoning = showReasoning && ...`）。引擎这里再判一次是多余的，
+            而且后果不对称：开关关着时引擎不交数据，玩家之后把它打开，
+            这一轮的思考链也永远补不回来 —— 历史里根本没有它。
+
+            流式那条路一直是无条件交的，现在两条一致。
+          */
+          if (reasoning) setStreamingReasoning(reasoning)
           const rawPreview = (() => {
             try { return JSON.stringify(res).slice(0, 300) } catch { return '' }
           })()
@@ -1710,7 +1788,25 @@ export function useGameEngine(): GameEngineReturn {
 
         let streamResponse: Response
         try {
-          streamResponse = await llmChat({
+          /*
+            ── 两条路同时掐（2026-12 修复）──
+
+            上一版只用 `AbortController`：到点 abort，指望 `fetch` 抛错。
+            实测**不管用**：玩家截图里 524 出现在 125 秒，而看门狗设的是 100 秒 ——
+            它压根没掐断。
+
+            原因很实在：插件把 `window.fetch` 包了一层（那只双马尾就在做这件事），
+            签名一转发，`signal` 就丢了。底层请求照旧跑满 120 秒，
+            被中转站前面的 CDN 砍掉，我们收到的是一条 524，而不是自己的超时。
+
+            所以这里再加一条不依赖 signal 的路：`Promise.race`。
+            到点直接 reject，跟底层请求收不收到 abort 无关。
+
+            迟到的那个 Response 要收尸 —— 它的 body 是活的流，
+            不取消会一直占着连接。见下面 finally 里那段。
+          */
+          const limit = firstByteLimit(config)
+          const request = llmChat({
             messages,
             config,
             model: config.narrativeModel,
@@ -1719,23 +1815,32 @@ export function useGameEngine(): GameEngineReturn {
             prefill: prefillOn,
             signal: streamCtl.signal,
             ...(activeSampling ? { sampling: activeSampling } : {}),
-          }) as Response
-        } catch (err) {
-          if (firstByteTripped) {
-            /*
-              报一句能对着做的事。玩家已经试过"勾上等待不上限"了，
-              所以这里必须点明那个开关管不到这件事 —— 否则他只会再去翻一遍。
-            */
-            throw new LlmError({
-              kind: 'timeout',
-              retryable: false,
-              cdnTimeout: true,
-              message: `等了 ${Math.round(FIRST_BYTE_MS / 1000)} 秒，上游一个字节都没回来`,
-              hint: '再等下去，中转站前面的 CDN 会在 120 秒时直接把连接砍掉（那是 524）。'
-                + '已经替你先断了。能改的只有首字时间：换更快的模型档位、'
-                + '把「结算模型」换成一个不想事的、或者让这一轮读进去的东西少一点。',
+          }) as Promise<Response>
+
+          if (limit > 0) {
+            let timer: ReturnType<typeof setTimeout> | null = null
+            const timedOut = new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                firstByteTripped = true
+                // 顺手 abort：能中断最好，中断不了也不影响下面 reject
+                try { streamCtl.abort() } catch { /* 忽略 */ }
+                reject(makeFirstByteError(new Error('first-byte timeout')))
+              }, limit)
             })
+            try {
+              streamResponse = await Promise.race([request, timedOut])
+            } finally {
+              if (timer) clearTimeout(timer)
+              // 迟到的响应：把 body 取消掉，别让它挂着一个没人读的流
+              void request
+                .then(r => { try { void r.body?.cancel() } catch { /* 已关闭 */ } })
+                .catch(() => { /* 它自己也会失败，无所谓 */ })
+            }
+          } else {
+            streamResponse = await request
           }
+        } catch (err) {
+          if (firstByteTripped) throw makeFirstByteError(err)
           throw err
         } finally {
           firstByte.stop()
@@ -1815,46 +1920,92 @@ export function useGameEngine(): GameEngineReturn {
       let streamFailure: unknown = null
 
       /*
-        ── 这一局里流式是不是已经确定不可用（2026-11）──
+        ── 走流式还是整段（2026-12 改成玩家可开关）──
 
-        Gemini 走中转时，流式**每次都**会在思考那三十秒里被掐断。
-        如果每轮都先白试一次，玩家就要多等一个整轮的思考时间，才看到
-        "正在改用整段返回重试" —— 那比一开始就不试更难受。
+        `config.streamMode` 三档：
 
-        所以断过一次就记住（**按 服务商|模型|地址 记**，换模型要重来），
-        之后这一局直接走非流式。第一次慢一次，剩下的都稳。
+          · 'auto'（默认）—— 先试流式；断了记一次失败，冷却期内不再试。
+            这套自动逻辑对"端点不支持 SSE"是对的，老玩家不受影响。
+          · 'on'  —— **永远流式**，断了不降级，把错误直接给玩家。
+                    他要的是那份"字一个个蹦出来"的手感，偷偷换整段等于骗他。
+          · 'off' —— **永远整段**，一次都不试流式。
+
+        下面的 `skipStream` 只描述 auto 分支；另两档是硬开关，不受冷却影响。
       */
-      const streamKey = `${config.provider}|${config.narrativeModel}|${config.baseUrl}`
-      const skipStream = streamBrokenRef.current.broken && streamBrokenRef.current.key === streamKey
+      const streamMode = config.streamMode ?? 'auto'
+      /** 这一轮请求是否采用流式 */
+      const wantStream = streamMode !== 'off'
+      /** 流式失败时**不许**偷偷换成整段返回 */
+      const noDowngrade = streamMode === 'on'
 
-      if (!skipStream) {
+      const streamKey = `${config.provider}|${config.narrativeModel}|${config.baseUrl}`
+      const sameTarget = streamBrokenRef.current.key === streamKey
+      const skipStream = streamMode === 'off'
+        || (streamMode === 'auto' && sameTarget && Date.now() < streamBrokenRef.current.until)
+      setStreamFallback(streamMode === 'off' ? false : skipStream)
+
+      /**
+       * 记一次流式失败，并按失败次数设冷却。
+       *
+       * 只在 auto 下调用 —— 'on' 模式不降级，记了也没人看；
+       * 'off' 模式压根没试。
+       */
+      const noteStreamFailure = (key: string) => {
+        if (streamMode !== 'auto') return
+        const prev = streamBrokenRef.current.key === key ? streamBrokenRef.current.fails : 0
+        const fails = prev + 1
+        streamBrokenRef.current = { key, fails, until: Date.now() + streamCooldown(fails) }
+      }
+
+      if (wantStream && !skipStream) {
         try {
           attempt = await requestNarrative(true)
         } catch (e) {
           /*
-            ── 网关超时**不降级**（2026-12）──
+            ── 这两类错误**不降级** ──
 
-            换整段返回等于从零再等一轮 120 秒，然后大概率撞同一道墙。
-            这条错误本身已经写清了下一步该改什么，直接交上去更有用。
+            1. 网关超时（524）：换整段返回等于从零再等一轮 120 秒，
+               然后大概率撞同一道墙。错误本身已经写清了下一步该改什么。
+            2. 玩家选了「一直流式」：他要的就是流式，偷偷换掉是在骗他。
+               把错误原样交上去，他自己决定要不要切回「自动」。
           */
           if (e instanceof LlmError && e.info.cdnTimeout) throw e
+          if (noDowngrade) throw e
           // 流读到一半断了（Chrome 抛的就是一句 'network error'），或者不支持 SSE
           streamFailure = e
-          streamBrokenRef.current = { key: streamKey, broken: true }
+          noteStreamFailure(streamKey)
+          setStreamFallback(true)
           console.warn('流式叙事没走完，改用整段返回重试', e)
           setStreamingContent('')
           setStreamingReasoning(null)
         }
       }
       if (!attempt || !attempt.text.trim()) {
-        // 流式给不出内容（断连，或断了但留了个空 body）→ 整段返回再要一次
+        // 流式给不出内容（断连，或断了但留了个空 body）
         if (streamFailure || attempt) {
-          if (!attempt || !attempt.text.trim()) streamBrokenRef.current = { key: streamKey, broken: true }
+          if (!attempt || !attempt.text.trim()) {
+            noteStreamFailure(streamKey)
+            if (streamMode === 'auto') setStreamFallback(true)
+          }
           useUIStore.getState().setStatusMessage(
             skipStream ? '正在等模型写完…' : '这个模型想得太久、流式连接断了，正在改用整段返回重试…',
           )
         }
-        attempt = await requestNarrative(false)
+        /*
+          「一直流式」模式下，这里也**不换成整段** —— 用同一个流式再要一次。
+          少一次白等，也不会让玩家以为自己开了流式却看到整段。
+        */
+        attempt = await requestNarrative(noDowngrade)
+      } else if (attempt.streamed) {
+        /*
+          流式这一轮**成功拿到正文**了 → 清零失败计数。
+
+          恢复的证据比失败的记忆更可信：玩家可能刚换了个网络、或者
+          上游那一阵过去了。不在这里复位的话，一次抖动留下的 10 分钟
+          冷却会被后面的成功一直"续着用"。
+        */
+        streamBrokenRef.current = { key: streamKey, fails: 0, until: 0 }
+        setStreamFallback(false)
       }
 
       /*
@@ -2716,6 +2867,7 @@ export function useGameEngine(): GameEngineReturn {
     currentOptions: store.currentOptions,
     streamingContent,
     streamingReasoning,
+    streamFallback,
     debugDataInput,
     debugDataOutput,
     isInputAllowed,

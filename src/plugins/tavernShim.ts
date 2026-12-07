@@ -1,5 +1,6 @@
 import { useGameStore } from '@/stores/game'
 import { useSessionStore } from '@/stores/session'
+import { useUIStore } from '@/stores/ui'
 
 /*
   ── 酒馆兼容层：为什么需要它，以及它到底骗了谁 ────────────────
@@ -185,7 +186,66 @@ const libs = new Proxy({} as Record<string, unknown>, {
 const extensionSettings = looseSettings()
 const extensionPrompts: Record<string, unknown> = {}
 const powerUser = looseSettings()
-const oaiSettings = looseSettings()
+
+/**
+ * 从**模型名**猜架构。
+ *
+ * 为什么不是看本作的 `provider`：那是个枚举（deepseek / openai /
+ * siliconflow / openrouter / ollama / custom），里面根本没有 gemini ——
+ * 玩家接的中转把 gemini 挂在 `custom` 下跑。真正决定上游行为的是
+ * **模型名**（`gemini-4-argon-high` 这种），所以只能从名字认。
+ *
+ * 认错的代价：插件按错误的架构处理，行为和预期不符，而且不报错。
+ */
+function archOf(model: string): string {
+  const m = (model || '').toLowerCase()
+  if (/gemini|makersuite|bison|gemma|vertex/.test(m)) return 'makersuite'
+  if (/claude|anthropic|sonnet|opus|haiku/.test(m)) return 'claude'
+  if (/deepseek/.test(m)) return 'deepseek'
+  return 'openai'
+}
+
+function currentModelName(): string {
+  try {
+    return useUIStore.getState().llm.narrativeModel || ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * `oai_settings` 不能是纯空壳（2026-12）。
+ *
+ * 玩家截图里插件写着「当前模型：未读取到酒馆当前模型 / 判定依据：插件: 无 type」——
+ * 它靠这个对象认模型架构（gemini / claude / openai），认不出来就不启用
+ * 针对该架构的处理逻辑，然后一路报 `upstream_error`。
+ *
+ * 空壳给它的是 `{}`，`typeof` 是 object，它判断失败后静默降级。
+ * 那种失败最难查：面板上一切正常，功能就是不起作用。
+ *
+ * 用 getter 而不是快照 —— 玩家在设置里换模型之后，插件应该跟着看到新的。
+ */
+function liveConfigSettings(): Record<string, unknown> {
+  const target: Record<string, unknown> = {}
+  return new Proxy(target, {
+    get(t, key) {
+      if (typeof key !== 'string') return undefined
+      const model = currentModelName()
+      // 酒馆把"当前模型名"放在这几格；不同版本读不同的，都填上
+      if (key === 'openai_model' || key === 'model' || key === 'model_name') return model
+      if (key === 'main_api') return archOf(model) === 'makersuite' ? 'makersuite' : 'openai'
+      if (key === 'chat_completion_source') return archOf(model)
+      if (!(key in t)) t[key] = {}
+      return t[key]
+    },
+    set(t, key, value) {
+      if (typeof key === 'string') t[key] = value
+      return true
+    },
+  })
+}
+
+const oaiSettings = liveConfigSettings()
 const textGenSettings = looseSettings()
 
 /** 取当前的对话历史，转成酒馆那套 `{is_user, name, mes}` 形状 */
@@ -298,6 +358,13 @@ function buildContext(): Record<string, unknown> {
     get characterId() { return 0 },
     get name1() { return substituteParams('{{user}}') },
     get name2() { return substituteParams('{{char}}') },
+    /*
+      ⚠️ 这两个顶层字段是 2026-12 补的：插件日志里写着
+      「当前模型：未读取到酒馆当前模型」——它先摸顶层，摸不到再摸 oai_settings。
+      顶层没有就直接判定"未知架构"，后面的分支全不走。
+    */
+    get model() { return currentModelName() },
+    get main_api() { return archOf(currentModelName()) === 'makersuite' ? 'makersuite' : 'openai' },
     get chatMetadata() { return {} },
     get groups() { return [] },
     get groupId() { return null },

@@ -1067,6 +1067,53 @@ export interface ParsedChunk {
 }
 
 /** 解析一行 SSE data，返回其中的增量文本 */
+/**
+ * 从一段 chunk（或整份非流式响应）里取出**思考内容**。
+ *
+ * ## 为什么要有这个函数（2026-12）
+ *
+ * 玩家原话：「有时候会看不到思考链」。
+ *
+ * 原来只认 `reasoning_content` 和 `reasoning` 两个字段名。而这一层字段
+ * 根本没有统一标准 —— 各家（以及各家中转）各叫各的：
+ *
+ *   · `reasoning_content` —— DeepSeek、多数国产中转
+ *   · `reasoning`         —— OpenRouter、部分自建
+ *   · `thinking`          —— 一些 Gemini 兼容层
+ *   · `thought`           —— 另一些
+ *   · `reasoning_details` —— OpenRouter 的数组形式（[{ type, text }]）
+ *
+ * 名字对不上就静默丢掉：不报错，就是"这一轮没有思考链"。玩家以为是
+ * 模型没想，其实是没读到。
+ *
+ * @param x 可以是整个响应体，也可以是 `choices[0]`、`delta` 本身
+ */
+export function extractReasoning(x: any): string {
+  if (!x || typeof x !== 'object') return ''
+
+  const holders = [
+    x?.choices?.[0]?.delta,
+    x?.choices?.[0]?.message,
+    x,
+  ].filter(Boolean)
+
+  for (const h of holders) {
+    for (const key of ['reasoning_content', 'reasoning', 'thinking', 'thought']) {
+      const v = h[key]
+      if (typeof v === 'string' && v) return v
+    }
+    // OpenRouter：reasoning_details 是数组，元素可能是字符串或 { type, text }
+    const rd = h.reasoning_details
+    if (Array.isArray(rd)) {
+      const joined = rd
+        .map((r: any) => (typeof r === 'string' ? r : (r?.text ?? r?.summary ?? '')))
+        .join('')
+      if (joined) return joined
+    }
+  }
+  return ''
+}
+
 export function parseSseLine(line: string): ParsedChunk | null {
   if (!line.startsWith('data:')) return null;
   const payload = line.slice(5).trim();
@@ -1076,8 +1123,9 @@ export function parseSseLine(line: string): ParsedChunk | null {
     const delta = json.choices?.[0]?.delta || json.choices?.[0]?.message || {};
     const chunk: ParsedChunk = {};
     if (typeof delta.content === 'string' && delta.content) chunk.content = delta.content;
-    const reasoning = delta.reasoning_content ?? delta.reasoning;
-    if (typeof reasoning === 'string' && reasoning) chunk.reasoning = reasoning;
+    // 字段名比想象的多，见 extractReasoning 那段说明
+    const reasoning = extractReasoning(json);
+    if (reasoning) chunk.reasoning = reasoning;
     const finish = json.choices?.[0]?.finish_reason;
     if (typeof finish === 'string' && finish) chunk.finishReason = finish;
     if (typeof json.model === 'string' && json.model) chunk.model = json.model;

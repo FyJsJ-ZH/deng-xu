@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { llmChat, parseSseLine, DEFAULT_LLM_CONFIG } from '@/api/llm'
+import { llmChat, parseSseLine, extractReasoning, DEFAULT_LLM_CONFIG } from '@/api/llm'
 import type { LLMConfig } from '@/types/cards'
 
 /**
@@ -164,5 +164,55 @@ describe('思维链 · 不许跟着请求上送', () => {
     })
     const msgs = (m.bodies[0] as { messages: unknown[] }).messages
     expect(msgs).toEqual([{ role: 'user', content: 'hi' }])
+  })
+})
+
+/*
+  ── 字段名之争（2026-12）────────────────────────────────────────
+
+  玩家原话：「有时候会看不到思考链」。
+
+  原来只认 `reasoning_content` 和 `reasoning`。而这一层字段没有标准 ——
+  各家、各家中转各叫各的。名字对不上就静默丢掉：不报错，只是"这一轮没想"。
+  玩家以为是模型没想，其实是没读到。
+
+  下面每条对应一个真实见过的写法。
+*/
+describe('extractReasoning：认得出各家叫法', () => {
+  const cases: Array<[string, unknown, string]> = [
+    ['DeepSeek / 多数国产中转', { choices: [{ delta: { reasoning_content: '想了一' } }] }, '想了一'],
+    ['OpenRouter 简写', { choices: [{ delta: { reasoning: '想二' } }] }, '想二'],
+    ['部分 Gemini 兼容层', { choices: [{ delta: { thinking: '想三' } }] }, '想三'],
+    ['另一批兼容层', { choices: [{ delta: { thought: '想四' } }] }, '想四'],
+    [
+      'OpenRouter 数组形式',
+      { choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: '想五' }] } }] },
+      '想五',
+    ],
+    // 非流式的形状：thinking 躺在 message 里
+    ['非流式 message', { choices: [{ message: { reasoning_content: '想六', content: '正文' } }] }, '想六'],
+  ]
+
+  for (const [label, input, want] of cases) {
+    it(label, () => {
+      expect(extractReasoning(input)).toBe(want)
+    })
+  }
+
+  it('什么都不给时返回空串，而不是 undefined', () => {
+    expect(extractReasoning({ choices: [{ delta: { content: '只有正文' } }] })).toBe('')
+    expect(extractReasoning(null)).toBe('')
+    expect(extractReasoning(undefined)).toBe('')
+  })
+
+  it('既能吃整个响应体，也能吃裸 delta', () => {
+    expect(extractReasoning({ reasoning_content: '裸的' })).toBe('裸的')
+  })
+
+  it('parseSseLine 走的是同一条路 —— 四种写法都能进 chunk.reasoning', () => {
+    for (const key of ['reasoning_content', 'reasoning', 'thinking', 'thought']) {
+      const line = `data: ${JSON.stringify({ choices: [{ delta: { [key]: 'x' } }] })}`
+      expect(parseSseLine(line)?.reasoning, key).toBe('x')
+    }
   })
 })

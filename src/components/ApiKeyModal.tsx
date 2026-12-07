@@ -466,6 +466,57 @@ export function ApiKeyModal() {
           </p>
         </div>
 
+        {/* 输出方式（2026-12） */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className={labelClass}>输出方式</span>
+            <span className="text-[10px] font-mono text-text-muted">流式 / 整段</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {([
+              {
+                v: 'auto',
+                label: '自动',
+                hint: '先试流式，断了就自动改用整段返回，过一会儿再试流式。不确定就选这个。',
+              },
+              {
+                v: 'on',
+                label: '一直流式',
+                hint: '字一个个蹦出来。流式断了就直接报错，不会偷偷换成整段 —— 你看得见它坏了。',
+              },
+              {
+                v: 'off',
+                label: '整式',
+                hint: '完全不试流式，等模型写完再一次性拿到全文。中转的 SSE 本身有问题时选这个最省时间。',
+              },
+            ] as const).map(o => {
+              const active = (draft.streamMode ?? 'auto') === o.v
+              return (
+                <button
+                  key={o.v}
+                  type="button"
+                  onClick={() => patch({ streamMode: o.v })}
+                  title={o.hint}
+                  className={`px-2 py-1.5 text-[11px] rounded border transition-colors ${
+                    active
+                      ? 'border-accent-lantern/60 text-accent-lantern bg-accent-lantern/10'
+                      : 'border-text-muted/30 text-text-muted hover:text-text-primary hover:border-text-muted/60'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              )
+            })}
+          </div>
+          <p className="text-[10px] text-text-muted leading-relaxed">
+            {(draft.streamMode ?? 'auto') === 'auto'
+              ? '自动：能流式就用流式。连续断几次会先停一会儿再试 —— 不是坏了，是在避免每轮都白等一次。'
+              : (draft.streamMode ?? 'auto') === 'on'
+                ? '一直流式：断了不降级，直接给你错误。适合"就要那个字一个个蹦出来"的时候。'
+                : '整式：一次拿到全文。首字等得久，但不会再出现"流到一半断掉"。'}
+          </p>
+        </div>
+
         {/* 思维链 */}
         <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
           <input

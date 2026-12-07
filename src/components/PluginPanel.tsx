@@ -10,7 +10,7 @@ import {
   type PluginMeta,
 } from '@/plugins/registry'
 import { importPluginFile, labelOf } from '@/plugins/import'
-import { activeHookCount, bootstrapPlugins, getRunResults, runPluginNow } from '@/plugins/runtime'
+import { activeHookCount, bootstrapPlugins, getRunResults, pluginsDisabled, runPluginNow, setPluginsDisabled } from '@/plugins/runtime'
 import type { ImportOutcome } from '@/plugins/types'
 
 /*
@@ -37,6 +37,7 @@ export function PluginPanel({ onBack }: { onBack: () => void }) {
   const [list, setList] = useState<PluginMeta[]>(getPluginList)
   const [busy, setBusy] = useState(false)
   const [outcomes, setOutcomes] = useState<ImportOutcome[]>([])
+  const [off, setOff] = useState(() => pluginsDisabled())
   const fileRef = useRef<HTMLInputElement>(null)
   const [, forceTick] = useState(0)
 
@@ -112,8 +113,8 @@ export function PluginPanel({ onBack }: { onBack: () => void }) {
         <Puzzle size={14} className="text-accent-lantern" />
         <h1 className="text-sm font-serif font-bold">插件</h1>
         <span className="ml-auto text-[10px] text-text-muted">
-          {list.filter(p => p.enabled).length} / {list.length} 启用
-          {activeHookCount() > 0 && ` · ${activeHookCount()} 个请求钩子`}
+          {off ? '已全部停用' : `${list.filter(p => p.enabled).length} / ${list.length} 启用`}
+          {!off && activeHookCount() > 0 && ` · ${activeHookCount()} 个请求钩子`}
         </span>
       </header>
 
@@ -132,6 +133,34 @@ export function PluginPanel({ onBack }: { onBack: () => void }) {
           </p>
           <p className="text-[10px] text-amber-500/80 leading-relaxed">
             这是跑在你浏览器里的真脚本，和酒馆扩展同一性质。装之前至少知道它从哪来。
+          </p>
+        </section>
+
+        {/* ── 总闸 ── */}
+        {/*
+          排查用。游戏出问题（连不上、524、正文不对）时，第一件该排除的就是
+          插件 —— 它会改请求体，而上游可能正好因为被改的那部分卡住。
+          原来要一个个点开关，还得记住"关掉要刷新才生效"。
+          一键 + 一次刷新，把这件事压到一分钟以内。
+        */}
+        <section className={`rounded border p-3 space-y-2 ${off
+          ? 'border-amber-500/40 bg-amber-500/10'
+          : 'border-text-muted/20 bg-surface/20'}`}>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium text-text-primary">全部插件</span>
+            <button
+              onClick={() => { const next = !off; setPluginsDisabled(next); setOff(next) }}
+              className={`ml-auto text-[10px] px-2.5 py-1 rounded border ${off
+                ? 'border-amber-500/60 bg-amber-500/20 text-amber-300'
+                : 'border-text-muted/40 text-text-secondary hover:border-accent-lantern/50'}`}
+            >
+              {off ? '已停用 · 点此恢复' : '全部停用'}
+            </button>
+          </div>
+          <p className="text-[10px] text-text-muted leading-relaxed">
+            {off
+              ? '现在没有任何插件在跑。恢复后要刷新一次页面才会重新执行 —— 已经挂上去的函数收不回来。'
+              : '游戏连不上、正文不对、请求一直卡住时，先来这里一键停用再刷新：插件会改请求，是第一个该排除的东西。'}
           </p>
         </section>
 
