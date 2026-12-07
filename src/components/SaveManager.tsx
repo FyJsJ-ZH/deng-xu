@@ -7,7 +7,7 @@ import {
   exportSave, importSaveFile, measureUsage, canStillWrite, type UsageInfo,
 } from '@/utils/saveFile'
 import {
-  deleteSlot, duplicateSlot, ensureFirstSlot, getActiveSlotId, getSlotList,
+  deleteSlot, duplicateSlot, getActiveSlotId, getSlotList,
   humanBytes, loadSlotList, relativeTime, renameSlot, saveCurrentToSlot,
   setActiveSlotId, subscribeSlots, switchToSlot, type SlotSummary,
 } from '@/utils/saveSlots'
@@ -48,6 +48,32 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null)
   const [confirmDel, setConfirmDel] = useState<string | null>(null)
 
+  /*
+    ── 覆盖类操作的二次确认（2026-12）──
+
+    玩家原话：「覆盖存档这里的按键容易误触」。
+
+    原来的「保存当前进度」「保存到当前槽」点一下就直接覆盖 —— 而它们
+    紧挨着「重命名」「复制」，手机上一滑就点中。丢的是几分钟到几小时的进度，
+    代价不对等。
+
+    做法不是弹窗（弹窗在手机上更好误触），是**同一个按钮点两次**：
+
+      第一次 → 变成「覆盖？」+ 琥珀描边
+      2.6 秒内不再点 → 自己复位
+
+    好处是它不遮挡、不移动位置，第二次点击落点和第一次完全一样。
+    弹窗会把手感打断，而且「确定」按钮往往就在取消按钮旁边。
+
+    删除本来就有两步（confirmDel），这里只是让保存也走同一条规矩。
+  */
+  const [armed, setArmed] = useState<string | null>(null)
+  useEffect(() => {
+    if (!armed) return
+    const t = setTimeout(() => setArmed(null), 2600)
+    return () => clearTimeout(t)
+  }, [armed])
+
   const refresh = () => {
     setUsage(measureUsage())
     setWritable(canStillWrite())
@@ -56,19 +82,6 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     refresh()
     void loadSlotList().then(setSlots)
-    /*
-      ── 老玩家迁移 ──
-
-      升级到这一版的人，进度在 localStorage 里但没有槽。
-      这一步把它自动收成第一个槽 —— 否则面板上会是一个空列表，
-      而他随手点「另存」就会把当前这局挤到后面去。
-    */
-    void ensureFirstSlot().then(created => {
-      if (created) {
-        setSlots(getSlotList())
-        setActive(created.id)
-      }
-    })
     return subscribeSlots(() => {
       setSlots(getSlotList())
       setActive(getActiveSlotId())
@@ -160,21 +173,38 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
 
   /* ── 局内（compact）：只报告当前槽，不给切换 ── */
   if (compact) {
+    /*
+      ⚠️ 判断"有没有当前槽"用 `active`（localStorage 里的记号），
+      不用 `activeSlot`（从索引里查出来的对象）。
+
+      首帧时索引可能还没从 IndexedDB 读回来，`activeSlot` 是 null ——
+      这时候如果用 `activeSlot` 判断，按钮会显示成「存进新槽」，
+      点一下就在已有槽之外又建了一个。id 其实一直都在。
+    */
+    const hasActiveSlot = !!active
+    const saveKey = `compact-save-${active ?? 'new'}`
     return (
       <div className="space-y-2">
         <div className="flex items-center gap-1.5 text-[10px] text-text-muted">
           <Layers size={10} />
           {activeSlot
             ? <>存档槽：<span className="text-text-secondary truncate">{activeSlot.name}</span></>
-            : <>未归入存档槽</>}
+            : hasActiveSlot ? <>存档槽：<span className="text-text-secondary">载入中…</span></> : <>未归入存档槽</>}
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => { void doSaveTo(active) }}
+            onClick={() => {
+              // 有槽 → 二次确认后覆盖；没槽 → 直接新建（不会覆盖任何东西）
+              if (!hasActiveSlot) { void doSaveTo(null); return }
+              if (armed === saveKey) { setArmed(null); void doSaveTo(active) }
+              else setArmed(saveKey)
+            }}
             disabled={busy}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] border border-text-muted/40 rounded hover:border-accent-lantern/50 hover:text-accent-lantern disabled:opacity-50"
+            className={`flex items-center gap-1.5 px-2.5 py-1 text-[10px] rounded border disabled:opacity-50 ${armed === saveKey
+              ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+              : 'border-text-muted/40 hover:border-accent-lantern/50 hover:text-accent-lantern'}`}
           >
-            <RefreshCw size={10} /> 存到槽里
+            <RefreshCw size={10} /> {armed === saveKey ? '覆盖？' : hasActiveSlot ? '存到槽里' : '存进新槽'}
           </button>
           <button
             onClick={() => { void doSaveTo(null) }}
@@ -210,7 +240,11 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
         <div className="flex items-center gap-1.5">
           <Layers size={11} className="text-text-muted" />
           <span className="text-[10px] text-text-muted">存档槽</span>
-          <span className="text-[10px] text-text-muted/60 ml-auto">{slots.length} 个</span>
+          <span className="text-[10px] text-text-muted/60 ml-auto">
+            {slots.length} 个
+            {/* 槽不在 localStorage 里，`measureUsage` 那条算不到它们 —— 单独报一次 */}
+            {slots.length > 0 && ` · ${humanBytes(slots.reduce((n, s) => n + s.bytes, 0))}`}
+          </span>
         </div>
 
         {slots.length === 0 && (
@@ -288,11 +322,17 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
                   )}
                   {isActive && (
                     <button
-                      onClick={() => { void doSaveTo(s.id) }}
+                      onClick={() => {
+                        const key = `row-${s.id}`
+                        if (armed === key) { setArmed(null); void doSaveTo(s.id) }
+                        else setArmed(key)
+                      }}
                       disabled={busy}
-                      className="text-[10px] px-2 py-0.5 rounded border border-text-muted/40 text-text-secondary hover:border-accent-lantern/50 hover:text-accent-lantern disabled:opacity-50"
+                      className={`text-[10px] px-2 py-0.5 rounded border disabled:opacity-50 ${armed === `row-${s.id}`
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                        : 'border-text-muted/40 text-text-secondary hover:border-accent-lantern/50 hover:text-accent-lantern'}`}
                     >
-                      保存当前进度
+                      {armed === `row-${s.id}` ? '覆盖当前？' : '保存当前进度'}
                     </button>
                   )}
                   <button
@@ -334,11 +374,17 @@ export function SaveManager({ compact = false }: { compact?: boolean }) {
 
         <div className="flex flex-wrap gap-2 pt-1">
           <button
-            onClick={() => { void doSaveTo(active) }}
-            disabled={busy || !active}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] border border-accent-lantern/40 bg-accent-lantern/10 text-accent-lantern rounded hover:bg-accent-lantern/20 disabled:opacity-40"
+            onClick={() => {
+              if (!active) { void doSaveTo(null); return }
+              if (armed === 'footer') { setArmed(null); void doSaveTo(active) }
+              else setArmed('footer')
+            }}
+            disabled={busy}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-[11px] rounded border disabled:opacity-40 ${armed === 'footer'
+              ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+              : 'border-accent-lantern/40 bg-accent-lantern/10 text-accent-lantern hover:bg-accent-lantern/20'}`}
           >
-            <RefreshCw size={11} /> 保存到当前槽
+            <RefreshCw size={11} /> {armed === 'footer' ? '覆盖当前槽？' : active ? '保存到当前槽' : '存进新槽'}
           </button>
           <button
             onClick={() => { void doSaveTo(null) }}

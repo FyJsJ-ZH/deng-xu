@@ -621,7 +621,17 @@ export function GameShell() {
           玩家会不知道该点哪个。
         */}
         {isMobileMenuOpen && (
-          <div className="md:hidden fixed inset-0 bg-background/95 z-50 flex flex-col animate-fade-in">
+          /*
+            ⚠️ 背景是**不透明**的（2026-12 改）。
+
+            原来是 `bg-background/95` —— 差 5% 谁也看不出来，直到菜单里
+            多了「当前世界 / 存档槽」这几块，空白区域变大，底下叙事正文的
+            浅色字就从那 5% 里透上来。玩家截图里的现象是"两层文字叠在一起"，
+            看起来像渲染 bug，其实是遮罩没盖死。
+
+            全屏设置面板没有"保留上下文"的需求，那就别留缝。
+          */
+          <div className="md:hidden fixed inset-0 bg-background z-50 flex flex-col animate-fade-in">
             <div className="h-14 border-b border-text-muted/30 flex items-center px-4 justify-between bg-surface/80 backdrop-blur">
               <span className="font-serif text-accent-lantern font-bold">菜单</span>
               <button
@@ -633,7 +643,7 @@ export function GameShell() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-10">
               {/*
                 文风与预设（2026-11）。
                 玩家要的是「写顺了手感的时候随手换一支笔」，而原先的入口只在

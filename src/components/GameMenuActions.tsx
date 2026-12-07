@@ -50,16 +50,18 @@ export function GameMenuActions({ className = '' }: { className?: string }) {
         当场把他弹出去 —— 那种事该在标题界面做。
 
         compact 版只留两个按钮：存到当前槽、另存为新槽。
-        玩家在局里想做的事只有一件："把现在这个走法留下来"，
-        因为下一轮就要覆盖掉它了。
+        玩家在局里想做的事只有一件："把现在这个走法留下来"。
+
+        不加 `border-t`：上面那个「当前世界」块自带 `border-b`，
+        两条线叠在一起会变成一条 2px 的粗线，看着像分隔没做好。
       */}
-      <div className="px-1 py-1.5 border-t border-text-muted/15">
+      <div className="px-1 py-1.5">
         <SaveManager compact />
       </div>
 
       <button
         onClick={() => setApiKeyModalOpen(true)}
-        className="w-full flex items-center justify-center gap-2 p-2 text-sm text-text-muted hover:text-accent-lantern hover:bg-accent-lantern/10 border border-transparent hover:border-accent-lantern/30 rounded transition-all"
+        className="w-full flex items-center justify-center gap-2 p-2 text-sm text-text-secondary hover:text-accent-lantern hover:bg-accent-lantern/10 border border-transparent hover:border-accent-lantern/30 rounded transition-all"
       >
         <Settings size={14} />
         <span>模型设置</span>
@@ -68,7 +70,7 @@ export function GameMenuActions({ className = '' }: { className?: string }) {
       {!confirming ? (
         <button
           onClick={() => setConfirming(true)}
-          className="w-full flex items-center justify-center gap-2 p-2 text-sm text-text-muted hover:text-accent-lantern hover:bg-accent-lantern/10 border border-transparent hover:border-accent-lantern/30 rounded transition-all"
+          className="w-full flex items-center justify-center gap-2 p-2 text-sm text-text-secondary hover:text-accent-lantern hover:bg-accent-lantern/10 border border-transparent hover:border-accent-lantern/30 rounded transition-all"
         >
           <LogOut size={14} />
           <span>返回标题</span>

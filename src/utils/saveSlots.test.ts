@@ -212,6 +212,42 @@ describe('老玩家迁移', () => {
   })
 })
 
+describe('槽里装什么，不装什么', () => {
+  /*
+    ⚠️ 这一条防的是"存档把配置吃掉"（2026-12）。
+
+    模型设置、教程状态属于这台设备。如果槽把它们一起收进去，
+    切回一个旧槽就会把当前用的 key 换成那个槽里记的 ——
+    而且界面上不会说一句话，只表现为"突然连不上了"。
+    这类 bug 极难归因，所以锁死在这里。
+  */
+  it('不包含设备级配置（模型设置 / 教程状态）', async () => {
+    seedProgress(2)
+    mem.set('pale-notes-ui', JSON.stringify({ state: { llm: { apiKey: 'sk-should-not-be-saved' } }, version: 1 }))
+    mem.set('pale-notes-meta', JSON.stringify({ state: { hasSeenTutorial: true }, version: 1 }))
+
+    const sum = await saveCurrentToSlot(null)
+    const save = await readSlot(sum.id)
+    expect(save).not.toBeNull()
+    expect(save!.data['pale-notes-ui']).toBeUndefined()
+    expect(save!.data['pale-notes-meta']).toBeUndefined()
+    // 但"这一局"的两样必须在
+    expect(save!.data['pale-notes-storage']).toBeDefined()
+    expect(save!.data['pale-notes-session']).toBeDefined()
+  })
+
+  it('切换槽不会动当前的模型设置', async () => {
+    seedProgress(1)
+    const a = await saveCurrentToSlot(null, 'A')
+    // 存档之后玩家换了 key
+    mem.set('pale-notes-ui', JSON.stringify({ state: { llm: { apiKey: 'sk-new' } }, version: 1 }))
+
+    await switchToSlot(a.id)
+    const ui = JSON.parse(localStorage.getItem('pale-notes-ui')!)
+    expect(ui.state.llm.apiKey).toBe('sk-new')
+  })
+})
+
 describe('体积显示', () => {
   it('KB / MB 两个档位', () => {
     expect(humanBytes(900)).toBe('1 KB')

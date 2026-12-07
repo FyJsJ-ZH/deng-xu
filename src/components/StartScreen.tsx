@@ -13,6 +13,9 @@ import { ApiKeyModal } from '@/components/ApiKeyModal'
 import { lazyWithRetry } from '@/utils/lazyWithRetry'
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary'
 import { SaveManager } from '@/components/SaveManager'
+import {
+  ensureFirstSlot, getActiveSlotId, getSlotList, saveCurrentToSlot, setActiveSlotId,
+} from '@/utils/saveSlots'
 import { WorldPackManager } from '@/components/WorldPackManager'
 import { MainMenu } from '@/components/MainMenu'
 import { useNavStore } from '@/stores/nav'
@@ -163,6 +166,41 @@ export function StartScreen() {
     loadWorlds()
   }, [loadWorlds])
 
+  /*
+    ── 回到标题 = 「放下这一局」（2026-12）──
+
+    这里做两件事，都在标题页（StartScreen 只在没进游戏时挂载）：
+
+    1. **老玩家迁移**：升级到有槽的版本时，进度在 localStorage 里但没有槽。
+       自动收成第一个槽，否则玩家打开存档页会看到空列表，
+       随手点「另存」就把当前这局挤到后面去。
+
+    2. **把进度写回它自己的槽**。这是让槽"跟着玩"的关键一步。
+       如果不做，槽里永远是最后一次点「保存」那一刻的内容 ——
+       而玩家的心智是"我在这个槽里玩，它就是新的"。
+       另存为新槽才是分叉，回到同一个槽应该是接着来。
+
+    只在**已经有槽**时写回。第一步刚建的那个槽，内容就是刚收的，不用再写一遍。
+    写失败（配额满、IndexedDB 不可用）就安静放弃 —— 下一次回标题再试，
+    不该因为存不进一个副本就在标题页弹错误。
+  */
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const created = await ensureFirstSlot()
+      if (cancelled) return
+      if (created) return
+      const active = getActiveSlotId()
+      if (!active) return
+      try {
+        await saveCurrentToSlot(active)
+      } catch {
+        /* 存不进就算了，主线进度本来就在 localStorage 里 */
+      }
+    })()
+    return () => { cancelled = true }
+  }, [])
+
   /**
    * 经过搜索与筛选之后要显示的世界卡。
    *
@@ -272,6 +310,16 @@ export function StartScreen() {
     || !!String(savedPlayerName || '').trim()
   const canResume = hasSession && hasTrace
 
+  /*
+    「新游戏」确认框要说出**具体哪个槽**，否则玩家不知道自己的进度去哪了。
+    只在弹窗打开时读一次 —— 这个列表在抽屉里才需要实时，这里不需要订阅。
+  */
+  const activeSlot = useMemo(() => {
+    if (!confirmResume) return null
+    const id = getActiveSlotId()
+    return getSlotList().find(s => s.id === id) ?? null
+  }, [confirmResume])
+
   const lastNarrative = useMemo(() => {
     for (let i = history.length - 1; i >= 0; i--) {
       if (history[i].role === 'assistant' && history[i].content.trim()) return history[i].content.trim()
@@ -313,12 +361,49 @@ export function StartScreen() {
     resumeGame()
   }
 
-  /** 放弃当前存档，从头开始（真正清掉历史与数值） */
-  const handleDiscardSave = () => {
+  /**
+   * 「新游戏」= 先把这一局收进存档槽，再清空。
+   *
+   * ⚠️ 有了存档槽之后，这个按钮**不能再是"销毁"**（2026-12 玩家反馈）。
+   *
+   * 原来的行为是 `resetGame()` + `clearSession()`，配套的弹窗写着
+   * 「对话历史、数值与人物关系，无法恢复」。在没有槽的年代这是诚实的 ——
+   * 那时候确实没有别的地方放它。
+   *
+   * 现在不一样了：槽里能放下任意多局。同一次点击如果仍然把当前这局抹掉，
+   * 那才是真丢了 —— 玩家刚看到主菜单写着"当前：恶少"，点了新游戏，
+   * 回头看「恶少」已经是旧内容。所以顺序反过来：**先存，再清**。
+   *
+   * 存失败也继续清吗？不。存不进槽（配额满、IndexedDB 坏了）时停下来，
+   * 让玩家看到原因 —— 那正是最需要他知道的时刻。
+   */
+  const [discardError, setDiscardError] = useState<string | null>(null)
+  const handleDiscardSave = async () => {
+    let slotName = ''
+    /*
+      用 `hasTrace` 而不是 `hasProgress`：history 为空但角色/物品已经有内容
+      的局（开局生成了、第一幕还没落笔）也算"有东西"，也得先存。
+    */
+    if (hasTrace) {
+      try {
+        const active = getActiveSlotId()
+        const sum = await saveCurrentToSlot(active)
+        if (!active) setActiveSlotId(sum.id)
+        slotName = sum.name
+      } catch (e) {
+        setDiscardError(`当前这一局存不进存档槽：${(e as Error)?.message || e}`)
+        return
+      }
+    }
     resetGame()
     clearSession()
+    // 新局还没有内容，不该挂在上一局那个槽上 —— 否则下一次"保存"会覆盖它
+    setActiveSlotId(null)
     setConfirmResume(false)
-    flash('已清除存档，可以重新开始了。')
+    setDiscardError(null)
+    flash(slotName
+      ? `上一局已存进「${slotName}」，随时可以在「存档」里切回来。`
+      : '已清除，可以重新开始了。')
   }
 
   const needsKey = !llm.apiKey && llm.provider !== 'ollama'
@@ -966,32 +1051,69 @@ export function StartScreen() {
         )}
       </main>
 
-      {/* 清除存档确认 */}
+      {/*
+        开新局的确认框。
+
+        ── 2026-12 改：它不再是"销毁"确认 ──
+
+        原来这里写的是「会清除…无法恢复」，按钮是「清除并重新开始」。
+        有了存档槽之后那句话就不成立了 —— 当前这局会被先存进槽，
+        玩家随时能切回来。继续用"无法恢复"吓人，等于让玩家以为
+        新加的功能没生效。
+
+        防误触的做法变了：措辞变温和之后，红色按钮的威慑力也没了。
+        所以改成**默认动作在左**（取消），危险动作在右，
+        而且按钮上写清楚会发生什么（「存进槽并开新局」）——
+        比一个没有信息量的「确定」安全得多。
+      */}
       <AnimatePresence>
         {confirmResume && (
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-[95] bg-black/80 flex items-center justify-center p-4"
+            onClick={() => { if (!discardError) setConfirmResume(false) }}
           >
-            <div className="bg-surface border border-text-muted/30 rounded-lg p-5 max-w-sm w-full space-y-4">
-              <h3 className="font-serif font-bold text-text-primary">放弃当前存档？</h3>
-              <p className="text-xs text-text-secondary leading-relaxed">
-                会清除「{sessionWorld?.title}」的对话历史、数值与人物关系，无法恢复。
-                <br />
-                清除后可以从头开始一场新游戏。
-              </p>
+            <div
+              className="bg-surface border border-text-muted/30 rounded-lg p-5 max-w-sm w-full space-y-4"
+              onClick={e => e.stopPropagation()}
+            >
+              <h3 className="font-serif font-bold text-text-primary">
+                {hasTrace ? '开一局新的？' : '开始新游戏'}
+              </h3>
+
+              {hasTrace ? (
+                <div className="space-y-2 text-xs text-text-secondary leading-relaxed">
+                  <p>
+                    当前这一局会先存进存档槽
+                    {activeSlot ? <>「<span className="text-accent-lantern">{activeSlot.name}</span>」</> : '（自动新建一个）'}
+                    ，然后清空界面重新开局。
+                  </p>
+                  <p className="text-text-muted">
+                    之后随时能在主菜单「存档」里切回来 —— 不会丢。
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-text-secondary leading-relaxed">
+                  当前还没有进度，直接从头开始。
+                </p>
+              )}
+
+              {discardError && (
+                <p className="text-[11px] text-red-400 leading-relaxed">{discardError}</p>
+              )}
+
               <div className="flex justify-end gap-2">
                 <button
-                  onClick={() => setConfirmResume(false)}
-                  className="px-3 py-1.5 text-xs border border-text-muted/40 rounded hover:text-text-primary transition-colors"
+                  onClick={() => { setConfirmResume(false); setDiscardError(null) }}
+                  className="px-3 py-1.5 text-xs rounded bg-accent-lantern/15 border border-accent-lantern/40 text-accent-lantern hover:bg-accent-lantern/25 transition-colors"
                 >
                   取消
                 </button>
                 <button
-                  onClick={handleDiscardSave}
-                  className="px-3 py-1.5 text-xs bg-red-900/40 border border-red-700/60 text-red-200 rounded hover:bg-red-900/60 transition-colors"
+                  onClick={() => { void handleDiscardSave() }}
+                  className="px-3 py-1.5 text-xs border border-text-muted/40 rounded text-text-muted hover:text-text-secondary hover:border-text-muted/60 transition-colors"
                 >
-                  清除并重新开始
+                  {hasTrace ? '存进槽并开新局' : '开始'}
                 </button>
               </div>
             </div>

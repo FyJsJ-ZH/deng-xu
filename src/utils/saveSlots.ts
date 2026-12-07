@@ -201,7 +201,14 @@ async function writeSlotFile(id: string, save: SaveFile): Promise<void> {
  * 这个函数是整套东西的地基：切走之前、手动保存、另存为，走的都是它。
  */
 export async function saveCurrentToSlot(id?: string | null, name?: string): Promise<SlotSummary> {
-  const save = await collectSave()
+  /*
+    `includeDeviceSettings: false` —— 槽只装"这一局"。
+
+    模型设置、教程状态属于这台设备，不该跟着存档走：
+    否则切回一个旧槽会把当前用的 key 换掉，而界面上不会说一句话。
+    详见 `saveFile.ts` 里 `RUN_KEYS` 那段。
+  */
+  const save = await collectSave({ includeDeviceSettings: false })
   const list = await readIndex()
   const targetId = id || newSlotId()
   const prev = list.find(s => s.id === targetId)

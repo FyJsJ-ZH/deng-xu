@@ -31,6 +31,25 @@ export const STORAGE_KEYS = {
   meta: 'pale-notes-meta',           // stores/meta.ts
 } as const
 
+/*
+  ── 这些键不是一回事（2026-12）──────────────────────────────
+
+  导出/导入一个**文件**时，四样一起带走是对的：换台手机要能接着玩，
+  模型设置也得跟着过去，否则导入完还得重填一遍 key。
+
+  但「切换存档槽」不一样。槽换的是**另一局**，不是另一台机器 ——
+  模型设置、教程看没看过、上次选的页签，这些属于这台设备，
+  跟"打到第几轮"没有任何关系。
+
+  混在一起会出真问题：玩家在 A 局用 key1，切到 B 局（B 存档时用的 key2），
+  切回来模型设置被换成了 key2 —— 直接连不上，而界面上没有任何解释。
+  这类"存档把配置吃掉"的 bug 极难归因。
+
+  所以拆成两组，`collectSave` 按用途决定带哪些。
+*/
+export const RUN_KEYS: string[] = [STORAGE_KEYS.game, STORAGE_KEYS.session]
+export const DEVICE_KEYS: string[] = [STORAGE_KEYS.ui, STORAGE_KEYS.meta]
+
 /**
  * 导入 `game` store 时的**一致性修补**（B8 回溯引入）。
  *
@@ -159,10 +178,23 @@ function readStore(key: string): unknown {
   }
 }
 
-/** 收集当前存档（缺失的 store 不写入，避免导入时把好的覆盖成空的） */
-export async function collectSave(): Promise<SaveFile> {
+/**
+ * 收集当前存档（缺失的 store 不写入，避免导入时把好的覆盖成空的）
+ *
+ * @param opts.includeDeviceSettings
+ *   是否连**设备级**配置一起收（模型设置 / 教程状态）。
+ *
+ *   - 导出成文件：`true`（默认）。换台手机要能接着玩，模型设置也得过去，
+ *     否则导入完还得重填一遍 key。
+ *   - 存进存档槽：`false`。槽换的是"另一局"，不是"另一台机器" ——
+ *     配置跟着最后一局走会互相打架，见上面 `RUN_KEYS` 的说明。
+ */
+export async function collectSave(opts: { includeDeviceSettings?: boolean } = {}): Promise<SaveFile> {
+  const includeDevice = opts.includeDeviceSettings !== false
+  const keys = includeDevice ? Object.values(STORAGE_KEYS) : RUN_KEYS
+
   const data: Record<string, unknown> = {}
-  for (const key of Object.values(STORAGE_KEYS)) {
+  for (const key of keys) {
     const v = readStore(key)
     if (v !== undefined) data[key] = v
   }

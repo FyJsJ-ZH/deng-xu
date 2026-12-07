@@ -155,8 +155,10 @@ async function ask(label) {
 
 const CASES = [
   ['余额不足（402）', 'insufficient', 'quota', /余额|额度|充值|Key/, 1],
-  ['限流（429）', 'ratelimit', 'rate_limit', /限流|频繁|稍等|重试/, 3],
-  ['服务端 500', 'servererror', 'server', /服务商|不可用|内部错误|稍后/, 3],
+  // 2026-12 起默认**不**自动重试（玩家要手动点），所以只发一次。
+  // 重试策略本身在 llmRetry.test.ts 里单测，这里只管报错文案。
+  ['限流（429）', 'ratelimit', 'rate_limit', /限流|频繁|稍等|重试/, 1],
+  ['服务端 500', 'servererror', 'server', /服务商|不可用|内部错误|稍后/, 1],
   ['Key 无效（401）', 'badkey', 'auth', /Key|密钥|权限/, 1],
 ]
 for (const [label, m, wantKind, wantText, wantCalls] of CASES) {

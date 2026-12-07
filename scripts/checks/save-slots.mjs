@@ -196,6 +196,71 @@ const kept = await ev(`(async () => {
 })()`)
 ok('the slot we left still holds its own progress', kept?.turns === 4, JSON.stringify(kept))
 
+// ── 7. 「新游戏」不再是销毁（2026-12 玩家报的核心问题）──
+/*
+ * 有存档槽之前，卡片上的「新游戏」会清掉当前这一局，弹窗写着"无法恢复"。
+ * 有了槽之后那句就不成立了 —— 必须先存进槽再清。
+ * 这一条从界面上点，不走内部函数：玩家点的是按钮，验的也该是按钮。
+ */
+const newGame = await ev(`(async () => {
+  window.__gameStore.getState().returnToTitle();
+  await new Promise(r => setTimeout(r, 500));
+  window.__navStore.getState().reset?.();
+  window.__navStore.getState().push({ name: 'library', intent: 'library' });
+  await new Promise(r => setTimeout(r, 1000));
+
+  const btn = [...document.querySelectorAll('button')]
+    .find(b => (b.textContent || '').trim() === '新游戏');
+  if (!btn) return { error: 'no 新游戏 button' };
+  const stateBefore = {
+    history: window.__gameStore.getState().history.length,
+    characters: window.__gameStore.getState().characters.length,
+  };
+  btn.click();
+  await new Promise(r => setTimeout(r, 600));
+
+  // 只取弹窗自己的文本 —— 整页 textContent 会把别处的「不会丢」也算进来
+  const heading = [...document.querySelectorAll('h3')]
+    .find(h => /开一局新的|开始新游戏/.test(h.textContent || ''));
+  const box = heading ? heading.parentElement : null;
+  const modal = box ? box.textContent || '' : '';
+  const confirmBtn = box
+    ? [...box.querySelectorAll('button')].find(b => /存进槽|开始/.test(b.textContent || ''))
+    : null;
+  if (!confirmBtn) return { error: 'no confirm button', hasModal: !!box, stateBefore };
+
+  const activeBefore = window.__slots.getActiveSlotId();
+  const slotBefore = window.__slots.getSlotList().find(s => s.id === activeBefore);
+  const buttons = box ? [...box.querySelectorAll('button')].map(b => (b.textContent || '').trim()) : [];
+  // 点之前读：点完弹窗被卸载，React 会把那个 <button> 节点复用成别的按钮
+  const labelWas = (confirmBtn.textContent || '').trim();
+  confirmBtn.click();
+  await new Promise(r => setTimeout(r, 1500));
+
+  const g = window.__gameStore.getState();
+  const after = window.__slots.getSlotList();
+  return {
+    stateBefore,
+    modalHead: (modal || '').slice(0, 120),
+    buttons,
+    promisesNotLost: modal.includes('不会丢'),
+    warnedIrreversible: modal.includes('无法恢复'),
+    labelWas,
+    historyAfter: g.history.length,
+    keptSlotTurns: after.find(s => s.id === activeBefore)?.turns,
+    slotTurnsBefore: slotBefore?.turns,
+    activeAfter: window.__slots.getActiveSlotId(),
+  };
+})()`)
+if (newGame?.__threw) { console.log('new-game flow threw:', newGame.__threw); failures++ }
+ok('new game modal promises the run is kept', newGame?.promisesNotLost === true, JSON.stringify({ promised: newGame?.promisesNotLost }))
+ok('old "irreversible" wording is gone', newGame?.warnedIrreversible === false, JSON.stringify({ still: newGame?.warnedIrreversible }))
+ok('button says what it does', String(newGame?.labelWas || '').includes('存进槽'), JSON.stringify({ label: newGame?.labelWas, state: newGame?.stateBefore, head: newGame?.modalHead, buttons: newGame?.buttons }))
+ok('run cleared from the live state', newGame?.historyAfter === 0, 'history=' + newGame?.historyAfter)
+ok('the slot still holds the previous run', newGame?.keptSlotTurns === newGame?.slotTurnsBefore && (newGame?.keptSlotTurns ?? 0) > 0,
+  JSON.stringify({ before: newGame?.slotTurnsBefore, after: newGame?.keptSlotTurns }))
+ok('new run is not attached to the old slot', newGame?.activeAfter === null, 'active=' + String(newGame?.activeAfter))
+
 // screenshot of the slot screen (viewport only -- a full-page capture would
 // include every world card and the auto-opened settings modal)
 try {
