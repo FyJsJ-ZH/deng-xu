@@ -65,6 +65,12 @@ const CHECKS = [
   { name: '存档槽', file: 'save-slots.mjs', port: 9844 },
   { name: '卡片导入', file: 'card-import.mjs', port: 9845 },
   /*
+    只重试结算（2026-12）。这一套盯的是"按钮在不在、点得到点不到" ——
+    它两次栽在同一个形状上：条件写错（history.length > 1）、定位写错
+    （absolute 相对一个高度为 0 的容器）。这类错单元测试看不出来。
+  */
+  { name: '结算重试', file: 'settlement-retry.mjs', port: 9846 },
+  /*
     「重开本局」全流程的走查，**暂时不进默认全套**（2026-11）。
 
     它在本地稳定 13/13，但一进 CI 就连红三次，而 job 日志需要登录才看得到、

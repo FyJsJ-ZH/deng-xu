@@ -876,10 +876,38 @@ export function GameShell() {
 
         {/* Choice Area */}
         <div className="flex-shrink-0 z-10 bg-background relative">
-          {!isProcessing && history.length > 1 && (
-            <div className="absolute -top-10 right-6 z-20 flex items-center gap-1.5">
+          {/*
+            ── 这两个按钮为什么改成正常流，不再 `absolute -top-10` ──
+
+            2026-12 玩家截图：「重新生成和结算都消失了」，而错误条上明明写着
+            "点上面那个「只重试结算」"。
+
+            两个原因叠在一起：
+
+            1. **条件**写的是 `history.length > 1`。第一幕结算失败时 history
+               只有一条 assistant —— 条件不成立，两个按钮一起不见。
+               而第一幕恰恰是最容易结算失败的时候。
+            2. **定位**是 `absolute -top-10`，相对 Choice Area 这个容器。
+               结算失败时没有 options，ChoicePanel 几乎不占高度，
+               按钮就被顶到正文区上方、滚出视野。
+
+            所以：条件放宽到"有 assistant 消息就行"，定位改成正常流。
+            占一行高度，换它永远点得到 —— 这两个按钮是失败之后的唯一出路。
+          */}
+          {!isProcessing && history.some(h => h.role === 'assistant') && (
+            <div
+              className="flex items-center justify-end gap-1.5 px-4 pt-2"
+              /*
+                这两个 data 属性是给走查用的：按钮"在不在"和"该不该在"
+                是两件事，混在一起排查时只能靠猜。`canRetry` 直接照出
+                hook 里那个状态 —— 之前「只重试结算」不出现，就是因为
+                它在重挂之后丢了，而 DOM 上只表现为按钮不存在。
+              */
+              data-turn-actions="1"
+              data-can-retry={canRetrySettlement ? '1' : '0'}
+            >
               {/*
-                ── 只重试结算（2026-12）──
+                ── 只重试结算 ──
 
                 和「重新生成」并排，但做的是完全不同的事：
                 那个会重新写一遍正文，这个只补数值 —— 正文一个字都不动。
@@ -891,7 +919,7 @@ export function GameShell() {
               {canRetrySettlement && (
                 <button
                   onClick={() => { void retrySettlement() }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-text-muted hover:text-accent-lantern border border-text-muted/30 hover:border-accent-lantern/50 rounded bg-background/80 backdrop-blur transition-all"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-accent-lantern border border-accent-lantern/50 hover:bg-accent-lantern/10 rounded bg-background/80 backdrop-blur transition-all"
                   title="只重跑数据结算（数值/物品/关系/选项），这一段正文不动"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18" /><path d="M7 15l4-4 4 3 5-6" /></svg>
@@ -901,7 +929,7 @@ export function GameShell() {
               <button
                 onClick={retryLastAction}
                 className="flex items-center gap-2 px-3 py-1.5 text-xs font-mono text-text-muted hover:text-accent-lantern border border-text-muted/30 hover:border-accent-lantern/50 rounded bg-background/80 backdrop-blur transition-all"
-                title="重新生成本次回应"
+                title="重新生成本次回应（会重写这一段正文）"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 16h5v5" /></svg>
                 重新生成

@@ -2597,6 +2597,22 @@ export function useGameEngine(): GameEngineReturn {
 
           const options = activeWorld.story.enableChoices ? (parsed.options || []) : []
           useGameStore.getState().setCurrentOptions(options)
+
+          /*
+            ⚠️ 只在**这段 try 里**作废上下文（2026-12 修）。
+
+            一开始我把这两行写在了内层 catch 的**外面**（`recordTurnTiming`
+            之后），以为"结算流程结束了就清"。而内层 catch 不 return ——
+            结算失败之后代码照样往下走到那两行，于是刚设上的上下文
+            立刻被清掉，「只重试结算」按钮**一次都没出现过**。
+
+            玩家截图里那个位置是空的，错误条却写着"点下面「只重试结算」"。
+
+            现在它待在这里：`handleStateChanges` + `setCurrentOptions`
+            都成功，才算结算成功。
+          */
+          lastSettlementRef.current = null
+          setCanRetrySettlement(false)
         } catch (e) {
           console.error('Failed to parse Data AI response', e)
           /*
@@ -2610,11 +2626,9 @@ export function useGameEngine(): GameEngineReturn {
             也不知道该不该重来。
           */
           setLastError(
-            '这一轮的正文已经写好了，但数据结算没能解析出来（数值、线索、关系这次没更新）。'
-            + '点上面那个「只重试结算」——它只重跑这一步，正文一个字都不动。'
-            + '（「重新生成」是另一回事：那会把这一段正文重写一遍。）'
-            + '连续失败的话，在模型设置里把「结算模型」换成一个稳定的；'
-            + '右下角调试面板可以看到模型原始输出。',
+            '这一轮的正文已经写好了，数据结算没解析出来（数值、线索、关系这次没更新）。'
+            + '点下面「只重试结算」——只重跑这一步，正文一个字都不动。'
+            + '连续失败就把「结算模型」换一个稳的；右侧调试面板能看到模型的原始输出。',
           )
         }
 
@@ -2661,18 +2675,10 @@ export function useGameEngine(): GameEngineReturn {
         })
 
         /*
-          结算**成功**了就作废这份上下文（2026-12）。
-
-          不这么做的话，「只重试结算」按钮会一直亮着，再点一次就把
-          `stateChanges` 应用第二遍 —— 加过一次的属性再加一次，
-          玩家会看到数值凭空翻倍，而且不知道为什么。
-
-          要"重 roll 一次数值"，正确做法是回溯到这一轮之前重走一遍，
-          那条路会连同正文一起重来，语义清楚。
+          结算完成 —— 无论成功还是失败都走到这里。
+          上下文**不在这里**清：失败时它还得留着给「只重试结算」用。
+          成功那条路在内层 try 的末尾清（见上面那段注释）。
         */
-        lastSettlementRef.current = null
-        setCanRetrySettlement(false)
-
         setIsAnalyzingData(false)
       }
 
@@ -2891,7 +2897,18 @@ export function useGameEngine(): GameEngineReturn {
       return true
     } catch (e) {
       console.error('只重试结算失败：', e)
-      setLastError(formatEngineError(e))
+      /*
+        这条文案要自己做，不能丢给 `formatEngineError`。
+
+        那个函数是为"整轮失败"写的，措辞默认你连正文都没拿到。
+        而这里的语境正好相反：正文好好地在那儿，只是数值没更新。
+        标准文案会让玩家以为故事出问题了。
+      */
+      const raw = (e as Error)?.message || String(e)
+      setLastError(
+        `「只重试结算」没成功：${raw}。`
+        + '正文没受影响，可以再点一次；连续失败就把「结算模型」换一个稳的。',
+      )
       return false
     } finally {
       setIsProcessing(false)
