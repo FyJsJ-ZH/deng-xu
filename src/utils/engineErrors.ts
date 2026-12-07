@@ -82,3 +82,68 @@ export function describeEmptyNarrative(info: EmptyNarrativeInfo): string {
     + '`finish_reason` 有值，只是 `content` 是空字符串。'
     + '再点一次「重试」常常就过去了；总是这样的话，在设置里换一个不那么"闷"的模型最省事。'
 }
+
+/**
+ * 数据结算**回了空内容**时的解释（2026-12）。
+ *
+ * ## 为什么单独写一条
+ *
+ * 玩家原话：「一样的模型，之前能结算，最近却经常无法结算」，
+ * 截图里的错误是「无法解析模型返回的 JSON：内容为空」。
+ *
+ * 「内容为空」这四个字对玩家没有任何用 —— 它和"解析失败"被归成了一类，
+ * 而两者要做的事完全相反：
+ *
+ *   · 解析失败（有内容但 JSON 坏了）→ 换模型 / 看原始输出
+ *   · 内容为空（上游一个字都没给）→ 额度、上下文长度、或者上游就那样
+ *
+ * 所以这里把能拿到的证据摆出来：`finish_reason` 是什么、输出用了多少 token、
+ * 其中思考占了多少、这一轮读进去多少字。
+ */
+export interface EmptySettlementInfo {
+  finishReason?: string
+  /** 服务商回的 usage（可能没有） */
+  completionTokens?: number
+  reasoningTokens?: number
+  /** 这一轮请求的 max_tokens */
+  budget?: number
+  /** 结算 user 消息的字符数（输入规模） */
+  inputChars?: number
+  /** 试过几档额度 */
+  tried?: number
+}
+
+export function describeEmptySettlement(info: EmptySettlementInfo): string {
+  const budget = info.budget && info.budget > 0 ? `${info.budget} token` : '当前上限'
+  const tried = info.tried && info.tried > 1 ? `（试了 ${info.tried} 档额度）` : ''
+  const input = info.inputChars ? `这一轮读了约 ${Math.round(info.inputChars / 1000)} 千字进去。` : ''
+  const usageBits: string[] = []
+  if (typeof info.completionTokens === 'number') usageBits.push(`输出 ${info.completionTokens} token`)
+  if (typeof info.reasoningTokens === 'number' && info.reasoningTokens > 0) {
+    usageBits.push(`其中思考 ${info.reasoningTokens}`)
+  }
+  const usageText = usageBits.length ? `（${usageBits.join('，')}）` : ''
+
+  const limitHit = isLimitFinish(info.finishReason)
+  const thinkAteIt = typeof info.reasoningTokens === 'number'
+    && typeof info.budget === 'number'
+    && info.budget > 0
+    && info.reasoningTokens >= info.budget * 0.8
+
+  if (limitHit || thinkAteIt) {
+    return `结算模型把 ${budget} 的额度用完了，正文 JSON 一个字都没写出来${usageText}${tried}。`
+      + '把「结算模型」换成一个不想事的（比如 flash 这档），'
+      + '这样它的额度全落在 JSON 上。'
+  }
+
+  if (!info.finishReason) {
+    return `结算模型回了个空：HTTP 是通的，但 content 里什么都没有${usageText}${tried}。`
+      + input
+      + '这种多半是上下文太长被上游静默截断，或者这家在排队时直接回空。'
+      + '先把「结算模型」换一个稳的试试；还是空的话，去右下角调试面板看原始回包。'
+  }
+
+  return `结算模型回了空内容（finish_reason=${info.finishReason}）${usageText}${tried}。`
+    + input
+    + '模型名和地址都没坏，再点一次常常就过去了；连着几次都这样，换一个结算模型最省事。'
+}

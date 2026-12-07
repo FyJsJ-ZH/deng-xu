@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeEmptyNarrative } from '@/utils/engineErrors'
+import { describeEmptyNarrative, describeEmptySettlement } from '@/utils/engineErrors'
 
 /**
  * 「模型给了空正文」的归因。
@@ -76,5 +76,53 @@ describe('空正文归因', () => {
     const msg = describeEmptyNarrative({ finishReason: 'length', reasoning: '想了很久' })
     expect(msg).toContain('当前上限')
     expect(msg).not.toMatch(/undefined|NaN/)
+  })
+})
+
+/*
+  ── 结算回空：和"JSON 坏了"必须分开说（2026-12）──────────────
+
+  玩家原话：「一样的模型，之前能结算，最近却经常无法结算」，
+  错误只有一句「无法解析模型返回的 JSON：内容为空」。
+
+  「内容为空」和「JSON 格式坏」要做的事完全相反：
+  前者查额度和上下文，后者才需要看原始输出。归成一类，
+  玩家只能瞎试。
+*/
+describe('结算空返回归因', () => {
+  it('撞了输出上限 → 说清是额度，并指向结算模型', () => {
+    const msg = describeEmptySettlement({
+      finishReason: 'MAX_TOKENS', budget: 32768, completionTokens: 32768,
+    })
+    expect(msg).toContain('额度用完')
+    expect(msg).toContain('结算模型')
+  })
+
+  it('思考吃掉八成额度 → 也归到额度问题', () => {
+    const msg = describeEmptySettlement({
+      finishReason: 'stop', budget: 32768, completionTokens: 30000, reasoningTokens: 29000,
+    })
+    expect(msg).toContain('额度用完')
+    // 要把证据摆出来，玩家才能确认不是瞎猜
+    expect(msg).toContain('思考 29000')
+  })
+
+  it('没有 finish_reason → 明说"HTTP 通了但内容是空的"，不给假原因', () => {
+    const msg = describeEmptySettlement({ budget: 32768, inputChars: 14000 })
+    expect(msg).toContain('空')
+    expect(msg).toContain('14 千字')
+    // 不能说成"模型名写错了" —— 那是另一类错误的措辞
+    expect(msg).not.toContain('模型名')
+  })
+
+  it('有 finish_reason 但不撞上限 → 报出它，建议重试或换模型', () => {
+    const msg = describeEmptySettlement({ finishReason: 'stop', budget: 32768 })
+    expect(msg).toContain('finish_reason=stop')
+    expect(msg).toContain('再点一次')
+  })
+
+  it('试过多档额度时把次数说出来', () => {
+    const msg = describeEmptySettlement({ finishReason: 'stop', budget: 65536, tried: 2 })
+    expect(msg).toContain('试了 2 档额度')
   })
 })

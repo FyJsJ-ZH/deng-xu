@@ -32,7 +32,7 @@ import {
   type HistoryMessage,
 } from '@/utils/historyArchive'
 import { computeStats, startingItemsOf } from '@/utils/runRebuild'
-import { describeEmptyNarrative } from '@/utils/engineErrors'
+import { describeEmptyNarrative, describeEmptySettlement } from '@/utils/engineErrors'
 import { slimCharactersForAnalysis } from '@/utils/analysisContext'
 
 /**
@@ -2556,11 +2556,30 @@ export function useGameEngine(): GameEngineReturn {
 
         let parsed: any = null
         let parseError: unknown = null
+        /*
+          空返回的证据（2026-12）。
+
+          玩家报「一样的模型，之前能结算，最近却经常无法结算」，
+          错误是「无法解析模型返回的 JSON：内容为空」。
+
+          而"内容为空"和"JSON 坏了"要做的事完全不同，所以这里把
+          上游给的 `finish_reason` 和 `usage` 留下来 —— 有它才说得清
+          到底是额度被思考吃光、上下文太长被截断、还是这家就回了空。
+        */
+        let lastFinish = ''
+        let emptyContentSeen = false
+        let lastUsage: any = null
         for (let i = 0; i < budgets.length; i++) {
           const dataResponse = await callAnalysis(budgets[i])
           const dataContent = extractContent(dataResponse)
           setDebugDataOutput(dataContent)
           recordUsage(dataResponse, dataMessages, dataContent)
+
+          const finish = String(dataResponse?.choices?.[0]?.finish_reason ?? '')
+          if (finish) lastFinish = finish
+          if (dataResponse?.usage) lastUsage = dataResponse.usage
+          if (!dataContent.trim()) emptyContentSeen = true
+
           try {
             const value = parseModelJson(dataContent).value as any
             if (!value || typeof value !== 'object') throw new Error('解析结果不是对象')
@@ -2570,6 +2589,7 @@ export function useGameEngine(): GameEngineReturn {
             parseError = e
             console.warn(
               `数据结算解析失败（第 ${i + 1} 次，max_tokens=${budgets[i]}）`
+              + `contentLen=${dataContent.length} finish=${finish || '(空)'}`
               + (i + 1 < budgets.length ? '，放大额度重试' : '，已到额度上限'),
               e,
             )
@@ -2577,7 +2597,26 @@ export function useGameEngine(): GameEngineReturn {
         }
 
         try {
-          if (!parsed) throw parseError || new Error('结算结果为空')
+          if (!parsed) {
+            /*
+              三分法：空 / 撞上限 / 有内容但 JSON 坏了。
+
+              原来这三种都落到一句「无法解析模型返回的 JSON」，而它们的
+              下一步完全不同 —— 空要查上下文和额度，撞上限要换模型，
+              JSON 坏了才需要看原始输出。
+            */
+            if (emptyContentSeen) {
+              throw new Error(describeEmptySettlement({
+                finishReason: lastFinish,
+                completionTokens: lastUsage?.completion_tokens,
+                reasoningTokens: lastUsage?.completion_tokens_details?.reasoning_tokens,
+                budget: budgets[budgets.length - 1],
+                inputChars: dataAnalysisContext.length,
+                tried: budgets.length,
+              }))
+            }
+            throw parseError || new Error('结算结果为空')
+          }
 
           // 章节卡的关键选项按拖延程度注入
           if (pendingKeyOptions.length > 0) {
