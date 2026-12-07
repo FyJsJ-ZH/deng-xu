@@ -537,6 +537,15 @@ interface GameEngineReturn {
    * 世界卡、主角、背景、属性点、在场角色都不动，因为它们在 session store 里。
    */
   restartOpening: () => Promise<boolean>
+  /**
+   * 只重跑结算，正文不动（2026-12）。
+   *
+   * 结算失败时用它补数值，而不是让 `retryLastAction` 把这一轮的正文
+   * 重新生成一遍。没有可重跑的上下文时返回 false 并给出原因。
+   */
+  retrySettlement: () => Promise<boolean>
+  /** 当前是否有一轮可以「只重试结算」—— 界面据此决定按钮灰不灰 */
+  canRetrySettlement: boolean
   /** 这一局有没有开局快照可回（决定下拉里那一项显不显示） */
   canRestartOpening: boolean
 }
@@ -554,6 +563,64 @@ let reasoningHintShown = false
 
 /** 诊断用：这一局到底收到过多少次 reasoning（调试面板/控制台可见） */
 export const reasoningStats = { chunks: 0 }
+
+/**
+ * 组装「数据结算」那一次请求的 user 消息。
+ *
+ * ## 为什么抽成独立函数（2026-12）
+ *
+ * 因为现在有两条路要发它：正常回合，和「只重试结算」。
+ *
+ * 两处各写一遍的后果很具体：以后改字段（比如给 `currentState` 加一项），
+ * 改了一处忘了另一处 —— 重试出来的结算和正常那一轮用的是**不同的输入**，
+ * 于是同一段正文算出不同的数值，而玩家完全看不出来发生了什么。
+ *
+ * 状态从 store 现读，所以重试时拿到的是**此刻**的状态。结算失败时它
+ * 没被改过，两者一致；如果玩家中途手动改了背包，那就按改过之后的算 ——
+ * 这也正是他想要的。
+ */
+export function buildAnalysisPayload(args: {
+  actionText: string
+  actionType: string
+  narrative: string
+  storyContext: string | undefined
+  turnNumber: number
+  state: GameState
+}): string {
+  const s = args.state
+  return JSON.stringify({
+    userAction: args.actionText,
+    userActionType: args.actionType,
+    narrativeOutput: args.narrative,
+    storyContext: args.storyContext,
+    currentState: {
+      attributes: Object.fromEntries(
+        s.attributeDefs.map(d => [d.id, s.aspects[d.id] ?? 0])
+      ),
+      resources: Object.fromEntries(
+        s.resourceDefs.map(d => [
+          d.id,
+          { 名称: d.name, 当前: s.resources[d.id] ?? 0, 上限: d.max ?? null }
+        ])
+      ),
+      inventory: s.inventory,
+      facts: s.facts,
+      story: s.story,
+      characters: slimCharactersForAnalysis(s.characters),
+      location: s.location,
+      sceneId: s.sceneId,
+      time: s.time,
+      /** 这一轮是第几轮 —— 数据 AI 写时间线时要抄这个数字 */
+      turn: args.turnNumber,
+      /** 已经记下的三层记忆，避免它把同一件事反复重新记录 */
+      memory: {
+        bonds: s.memory?.bonds ?? [],
+        threads: s.memory?.threads ?? [],
+        timeline: s.memory?.timeline ?? [],
+      }
+    }
+  })
+}
 
 /**
  * 流式失败后的冷却时长（毫秒），按连续失败次数取。
@@ -615,6 +682,34 @@ export function useGameEngine(): GameEngineReturn {
    * 流式**成功一次**就清零：恢复的证据比失败的记忆更可信。
    */
   const streamBrokenRef = useRef<{ key: string; fails: number; until: number }>({ key: '', fails: 0, until: 0 })
+
+  /**
+   * 最后一轮的结算输入（2026-12）。
+   *
+   * 玩家原话：「加一个仅仅重试结算的功能」。
+   *
+   * 结算失败时界面写着"点「重试」会重跑结算"，而那个「重试」其实是
+   * **重新生成本轮**——正文会被新的一段覆盖掉。等了几分钟的正文，
+   * 为了补一次数值更新再赌一次生成，很不划算。
+   *
+   * 这里把那一轮的**输入**留住：玩家点「只重试结算」时用它重发，
+   * 正文一个字都不动。
+   */
+  const lastSettlementRef = useRef<{
+    actionText: string
+    actionType: string
+    narrative: string
+    storyContext: string | undefined
+    turnNumber: number
+  } | null>(null)
+
+  /**
+   * 界面上要据此决定「只重试结算」按钮灰不灰。
+   *
+   * ref 变了不会触发重渲染，所以另存一个 state 跟着翻。
+   * 它和 ref 必须同时改 —— 分开改就会出现"按钮亮着但点下去说没有上下文"。
+   */
+  const [canRetrySettlement, setCanRetrySettlement] = useState(false)
   /*
     ⚠️ 这里**故意没有**"本轮是第几轮"的 useState。
     轮次来自 `countTurns(history)` —— 它是唯一可信的来源：回溯会**真的截短历史**，
@@ -2361,38 +2456,28 @@ export function useGameEngine(): GameEngineReturn {
         setIsAnalyzingData(true)
 
         const afterNarrative = useGameStore.getState()
-        const dataAnalysisContext = JSON.stringify({
-          userAction: actionText,
-          userActionType: actionType,
-          narrativeOutput: fullNarrative,
+        const dataAnalysisContext = buildAnalysisPayload({
+          actionText,
+          actionType,
+          narrative: fullNarrative,
           storyContext: currentStoryContext,
-          currentState: {
-            attributes: Object.fromEntries(
-              afterNarrative.attributeDefs.map(d => [d.id, afterNarrative.aspects[d.id] ?? 0])
-            ),
-            resources: Object.fromEntries(
-              afterNarrative.resourceDefs.map(d => [
-                d.id,
-                { 名称: d.name, 当前: afterNarrative.resources[d.id] ?? 0, 上限: d.max ?? null }
-              ])
-            ),
-            inventory: afterNarrative.inventory,
-            facts: afterNarrative.facts,
-            story: afterNarrative.story,
-            characters: slimCharactersForAnalysis(afterNarrative.characters),
-            location: afterNarrative.location,
-            sceneId: afterNarrative.sceneId,
-            time: afterNarrative.time,
-            /** 这一轮是第几轮 —— 数据 AI 写时间线时要抄这个数字 */
-            turn: turnNumber,
-            /** 已经记下的三层记忆，避免它把同一件事反复重新记录 */
-            memory: {
-              bonds: afterNarrative.memory?.bonds ?? [],
-              threads: afterNarrative.memory?.threads ?? [],
-              timeline: afterNarrative.memory?.timeline ?? [],
-            }
-          }
+          turnNumber,
+          state: afterNarrative,
         })
+        /*
+          记下来，供「只重试结算」使用（2026-12）。
+
+          存的是**输入**而不是输出：重跑时要用同一段正文、同一个 storyContext、
+          同一个轮次编号，但状态要现读（玩家可能中途手动改过背包）。
+        */
+        lastSettlementRef.current = {
+          actionText,
+          actionType,
+          narrative: fullNarrative,
+          storyContext: currentStoryContext,
+          turnNumber,
+        }
+        setCanRetrySettlement(true)
         setDebugDataInput(dataAnalysisContext)
 
         const dataMessages: ChatMessage[] = [
@@ -2526,8 +2611,10 @@ export function useGameEngine(): GameEngineReturn {
           */
           setLastError(
             '这一轮的正文已经写好了，但数据结算没能解析出来（数值、线索、关系这次没更新）。'
-            + '点「重试」会重跑结算；连续失败的话，在模型设置里把「结算模型」换成一个稳定的。'
-            + '（右下角调试面板可以看到模型原始输出。）',
+            + '点上面那个「只重试结算」——它只重跑这一步，正文一个字都不动。'
+            + '（「重新生成」是另一回事：那会把这一段正文重写一遍。）'
+            + '连续失败的话，在模型设置里把「结算模型」换成一个稳定的；'
+            + '右下角调试面板可以看到模型原始输出。',
           )
         }
 
@@ -2572,6 +2659,19 @@ export function useGameEngine(): GameEngineReturn {
           inputChars: useGameStore.getState().lastPromptParts?.total ?? 0,
           analysisChars: dataAnalysisContext.length,
         })
+
+        /*
+          结算**成功**了就作废这份上下文（2026-12）。
+
+          不这么做的话，「只重试结算」按钮会一直亮着，再点一次就把
+          `stateChanges` 应用第二遍 —— 加过一次的属性再加一次，
+          玩家会看到数值凭空翻倍，而且不知道为什么。
+
+          要"重 roll 一次数值"，正确做法是回溯到这一轮之前重走一遍，
+          那条路会连同正文一起重来，语义清楚。
+        */
+        lastSettlementRef.current = null
+        setCanRetrySettlement(false)
 
         setIsAnalyzingData(false)
       }
@@ -2680,6 +2780,126 @@ export function useGameEngine(): GameEngineReturn {
   }
 
   /**
+   * **只重跑结算，不动正文**（2026-12）。
+   *
+   * ## 为什么需要它
+   *
+   * 玩家原话：「加一个仅仅重试结算的功能」。
+   *
+   * 结算失败时，界面上那句提示写着"点「重试」会重跑结算" —— 但那个「重试」
+   * 走的是 `retryLastAction`，它会把这一轮**重新生成**，正文被新的一段覆盖。
+   * 等了三分钟的正文，为了补一次数值更新再赌一次生成，很不划算；
+   * 更糟的是新正文可能不如原来那段。
+   *
+   * ## 它做什么、不做什么
+   *
+   *   · 用同一段正文、同一个 storyContext、同一个轮次编号重发结算请求
+   *   · 状态（属性/背包/关系）**现读** —— 玩家可能刚手动改过东西
+   *   · 只写数值、选项、记忆这三样；不碰 history，不拍快照
+   */
+  const retrySettlement = async (): Promise<boolean> => {
+    const ctx = lastSettlementRef.current
+    if (!ctx) {
+      setLastError('还没有可重跑的结算。结算只在这一轮的正文生成之后才存在。')
+      return false
+    }
+    if (isProcessing) return false
+
+    setLastError(null)
+    setIsProcessing(true)
+    setIsAnalyzingData(true)
+    useUIStore.getState().setStatusMessage('只重跑结算（正文不动）…')
+
+    try {
+      const config = useUIStore.getState().llm
+      const activeWorld = useSessionStore.getState().world
+      if (!activeWorld) throw new Error('会话里没有世界卡，无法结算')
+
+      const dataAnalysisContext = buildAnalysisPayload({
+        actionText: ctx.actionText,
+        actionType: ctx.actionType,
+        narrative: ctx.narrative,
+        storyContext: ctx.storyContext,
+        turnNumber: ctx.turnNumber,
+        state: useGameStore.getState(),
+      })
+      setDebugDataInput(dataAnalysisContext)
+
+      const dataMessages: ChatMessage[] = [
+        { role: 'system', content: buildDataSystemPrompt(activeWorld, useGameStore.getState().aspects) },
+        { role: 'user', content: dataAnalysisContext },
+      ]
+
+      const budget = suggestJsonMaxTokens(config.analysisModel, config.baseUrl, config.maxTokens)
+      const res = await withDeadline(
+        (signal) => llmChat({
+          messages: dataMessages,
+          config,
+          model: config.analysisModel,
+          stream: false,
+          temperature: 0.2,
+          jsonMode: true,
+          maxTokens: budget,
+          signal,
+          // 和正常结算同一个理由，见 `callAnalysis` 上面那段说明
+          thinking: 'off',
+        }),
+        bulkLimit(config),
+        '数据结算（只重跑结算）',
+      )
+
+      const content = extractContent(res)
+      setDebugDataOutput(content)
+      recordUsage(res, dataMessages, content)
+
+      const parsed = parseModelJson(content).value as any
+      if (!parsed || typeof parsed !== 'object') throw new Error('解析结果不是对象')
+
+      handleStateChanges(parsed.stateChanges)
+      const options = activeWorld.story.enableChoices ? (parsed.options || []) : []
+      useGameStore.getState().setCurrentOptions(options)
+
+      const memoryPatch = parsed?.memory && typeof parsed.memory === 'object' ? parsed.memory : null
+      if (memoryPatch) {
+        useGameStore.getState().patchMemory({
+          bonds: memoryPatch.bonds,
+          threads: memoryPatch.threads,
+          timeline: memoryPatch.timeline,
+          knownBy: memoryPatch.knownBy,
+          affinity: memoryPatch.affinity,
+          places: memoryPatch.places,
+          inventory: memoryPatch.inventory,
+        })
+      } else if (!useGameStore.getState().memory?.timeline?.some(b => b.turn === ctx.turnNumber)) {
+        /*
+          时间线这一轮还没记过（正常流程失败时会补一条机械记录）。
+          重跑成功但模型没给 timeline 时，别再补一次重复的 ——
+          上面那个 some() 就是防重复的。
+        */
+        useGameStore.getState().appendTimeline(
+          ctx.turnNumber,
+          `${ctx.actionText} → ${ctx.narrative.slice(0, 120)}`,
+        )
+      }
+
+      // 成功了就作废上下文：再点一次会把 stateChanges 应用第二遍
+      lastSettlementRef.current = null
+      setCanRetrySettlement(false)
+
+      useUIStore.getState().setStatusMessage('结算已重跑，数值与选项已更新')
+      setTimeout(() => useUIStore.getState().setStatusMessage(null), 3000)
+      return true
+    } catch (e) {
+      console.error('只重试结算失败：', e)
+      setLastError(formatEngineError(e))
+      return false
+    } finally {
+      setIsProcessing(false)
+      setIsAnalyzingData(false)
+    }
+  }
+
+  /**
    * 回到第 N 轮结束时（B8）。
    *
    * 为什么放在引擎层而不是让 UI 直接调 `gameStore.rewindTo`：
@@ -2740,6 +2960,14 @@ export function useGameEngine(): GameEngineReturn {
     setStreamingReasoning(null)
     setLastError(null)
     setTruncationWarning(null)
+
+    /*
+      回溯之后上一轮的结算上下文就作废了（2026-12）。
+      留着它，「只重试结算」会把玩家退回去的那一轮重新结算一遍 ——
+      数值落在一个已经不存在的时间线上。
+    */
+    lastSettlementRef.current = null
+    setCanRetrySettlement(false)
 
     /*
       清空 IndexedDB 里的叙事归档。
@@ -2888,6 +3116,9 @@ export function useGameEngine(): GameEngineReturn {
     setStreamingReasoning(null)
     setLastError(null)
     setTruncationWarning(null)
+    // 回到开局前，上一轮的结算上下文当然也作废
+    lastSettlementRef.current = null
+    setCanRetrySettlement(false)
     // 归档里可能收着"被作废的未来"，不清会被 loadArchive 读回历史里
     void clearArchive()
 
@@ -2937,5 +3168,7 @@ export function useGameEngine(): GameEngineReturn {
     canRestartOpening: !!world,
     rewindToTurn,
     restartOpening,
+    retrySettlement,
+    canRetrySettlement,
   }
 }

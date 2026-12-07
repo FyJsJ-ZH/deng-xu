@@ -182,6 +182,8 @@ export function GameShell() {
     rewindToTurn,
     restartOpening,
     canRestartOpening,
+    retrySettlement,
+    canRetrySettlement,
   } = useGameEngine()
 
   /*
@@ -875,7 +877,27 @@ export function GameShell() {
         {/* Choice Area */}
         <div className="flex-shrink-0 z-10 bg-background relative">
           {!isProcessing && history.length > 1 && (
-            <div className="absolute -top-10 right-6 z-20">
+            <div className="absolute -top-10 right-6 z-20 flex items-center gap-1.5">
+              {/*
+                ── 只重试结算（2026-12）──
+
+                和「重新生成」并排，但做的是完全不同的事：
+                那个会重新写一遍正文，这个只补数值 —— 正文一个字都不动。
+
+                为什么需要分开：结算失败时一直提示"点重试会重跑结算"，
+                而重试其实是重新生成。等了三分钟的正文，为了补一次数值
+                再赌一次生成，很不划算，新正文还可能不如原来那段。
+              */}
+              {canRetrySettlement && (
+                <button
+                  onClick={() => { void retrySettlement() }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-text-muted hover:text-accent-lantern border border-text-muted/30 hover:border-accent-lantern/50 rounded bg-background/80 backdrop-blur transition-all"
+                  title="只重跑数据结算（数值/物品/关系/选项），这一段正文不动"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18" /><path d="M7 15l4-4 4 3 5-6" /></svg>
+                  只重试结算
+                </button>
+              )}
               <button
                 onClick={retryLastAction}
                 className="flex items-center gap-2 px-3 py-1.5 text-xs font-mono text-text-muted hover:text-accent-lantern border border-text-muted/30 hover:border-accent-lantern/50 rounded bg-background/80 backdrop-blur transition-all"
