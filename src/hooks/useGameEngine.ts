@@ -1254,11 +1254,26 @@ export function useGameEngine(): GameEngineReturn {
     const waitStartedAt = Date.now()
     /** 当前处在哪一步。结算开始时会被改写，定时器跟着它换文案 */
     const waitPhase = { label: '等待模型回话' }
+    /**
+     * 正文是否已经开始吐字（2026-12）。
+     *
+     * ⚠️ 没有这个标志时，`waitTimer` 会**不管阶段**每 60 秒写一次
+     * 「等待模型回话…已等 2:00」—— 而那时正文可能已经流了一半。
+     *
+     * 玩家说的「很多提示过时了」，这一条就是最典型的：他在读正文，
+     * 顶上一行字还在说"正在等待模型回话"。
+     *
+     * 所以正文一开始流，就直接把这类"还在等"的提示清掉；
+     * 结算阶段开始时再复位，因为那时候确实又开始等了。
+     */
+    let streamStarted = false
     const elapsed = () => {
       const secs = Math.floor((Date.now() - waitStartedAt) / 1000)
       return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
     }
     const waitTimer = setInterval(() => {
+      // 已经在出字了，这条"还在等"就过时了
+      if (streamStarted) return
       useUIStore.getState().setStatusMessage(
         `${waitPhase.label}…已等 ${elapsed()}（别切走页面，切走会断）`,
       )
@@ -1895,6 +1910,15 @@ export function useGameEngine(): GameEngineReturn {
               if (chunk.content) {
                 text += chunk.content
                 setStreamingContent(text)
+                /*
+                  第一个字到了 → 所有"还在等"的提示立刻作废（2026-12）。
+                  后面还有"流式断了正在换整段""等待模型回话…已等 2:00"
+                  之类的旧文案挂着，就是玩家说的"提示过时"。
+                */
+                if (!streamStarted) {
+                  streamStarted = true
+                  useUIStore.getState().setStatusMessage(null)
+                }
               }
             }
           }
@@ -1987,9 +2011,23 @@ export function useGameEngine(): GameEngineReturn {
             noteStreamFailure(streamKey)
             if (streamMode === 'auto') setStreamFallback(true)
           }
-          useUIStore.getState().setStatusMessage(
-            skipStream ? '正在等模型写完…' : '这个模型想得太久、流式连接断了，正在改用整段返回重试…',
-          )
+          /*
+            ⚠️ 这条文案必须跟着 `streamMode` 走（2026-12 玩家实测）。
+
+            原来只有两种写法：「正在等模型写完…」（skipStream）和
+            「流式连接断了，正在改用整段返回重试…」（其他）。
+
+            而「一直流式」模式下 `skipStream` 恒为 false、降级又被禁掉 ——
+            于是玩家明明开着流式，屏幕上却在说"正在改用整段返回"，
+            而底下发的其实还是流式请求。一句话把自己做的事说反了。
+          */
+          const retryText = streamMode === 'off' || skipStream
+            ? '正在等模型写完…'
+            : streamMode === 'on'
+              // 空包重试：模式没变，别让玩家以为偷偷换了路
+              ? '模型这一轮只想了没写，正在重新要一次（仍是流式）…'
+              : '流式连接断了，正在改用整段返回重试…'
+          useUIStore.getState().setStatusMessage(retryText)
         }
         /*
           「一直流式」模式下，这里也**不换成整段** —— 用同一个流式再要一次。
@@ -2317,6 +2355,8 @@ export function useGameEngine(): GameEngineReturn {
           否则他会以为"正文都出来了，怎么又卡了"。
         */
         waitPhase.label = '正文已写好，正在结算世界数据（这一步与正文各是一次完整请求）'
+        // 又进入"等结果"了，让 60 秒那条刷新重新生效
+        streamStarted = false
         useUIStore.getState().setStatusMessage(`${waitPhase.label}…已等 ${elapsed()}`)
         setIsAnalyzingData(true)
 

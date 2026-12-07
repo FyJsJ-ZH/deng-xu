@@ -292,7 +292,7 @@ export function classifyLlmError(
       return {
         kind: 'timeout', retryable: true, status,
         message: '请求超时',
-        hint: '连上了但对方一直不回。可能是服务商拥堵，也可能是链路被限速 —— 稍后会自动重试。',
+        hint: '连上了但对方一直不回。可能是服务商拥堵，也可能是链路被限速 —— 过一会儿再点一次「重试」',
         raw,
       }
     }
@@ -420,7 +420,7 @@ export function classifyLlmError(
     return {
       kind: 'rate_limit', retryable: true, status,
       message: serverMsg || '请求过于频繁，已被限流',
-      hint: '稍等片刻即可，正在自动重试', raw,
+      hint: '被限流了。稍等片刻，再点一次「重试」通常就过去了', raw,
     }
   }
 
@@ -480,7 +480,7 @@ export function classifyLlmError(
       return {
         kind: 'server', retryable: true, status,
         message: serverMsg || '服务端没能读完请求体（网关侧瞬时异常）',
-        hint: '这类多半是瞬时的，会自动重试一次；连续出现就换节点或重启服务',
+        hint: '这类多半是瞬时的，再试一次往往就好；连续出现就换节点或重启服务',
         raw,
       }
     }
@@ -649,7 +649,7 @@ export function classifyLlmError(
     return {
       kind: 'server', retryable: true, status,
       message: serverErrText(status, serverMsg),
-      hint: '这是服务商侧的问题，稍后会自动重试', raw,
+      hint: '这是服务商侧的问题，过一会儿再试', raw,
     }
   }
 

@@ -575,8 +575,14 @@ export function ApiKeyModal() {
           <span>
             等待不设上限
             <span className="block text-[10px] text-text-muted leading-relaxed mt-0.5">
-              默认勾上：不管它想多久都不替你断，什么时候放弃由你按「停止」。
+              默认勾上：只要还在吐字，等多久都不替你断，什么时候放弃由你按「停止」。
               取消勾选则流式 3 分钟没动静、整段 10 分钟没回来就报错。
+              <span className="block mt-1 text-text-muted/80">
+                这一项管的是<b className="text-text-secondary">开始吐字之后</b>。
+                还没吐第一个字的那一段另有 100 秒上限（本地地址不限）——
+                中转站前面的 CDN 会在 120 秒时直接砍连接，提前断是为了给你一句
+                中文解释，而不是让你干等到一个英文的 524。
+              </span>
             </span>
           </span>
         </label>
