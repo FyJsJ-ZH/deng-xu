@@ -328,7 +328,7 @@ const m7 = JSON.parse(await ev(`(()=>{const T=document.body.innerText;
 console.log('  ' + JSON.stringify(m7))
 check('进入卡片库', m7.header === '卡片库')
 check('有导入/导出/新建', m7.hasImport && m7.hasExport && m7.hasNew)
-check('有存档管理', m7.hasSaveMgr)
+check('卡片库不再挂存档管理（已搬到主菜单的「存档」页）', !m7.hasSaveMgr)
 check('有世界包管理', m7.hasPackMgr)
 check('素材署名可见（授权要求）', m7.hasCredits)
 await shot('menu-06-library')

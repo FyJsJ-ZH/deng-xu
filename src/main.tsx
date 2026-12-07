@@ -61,7 +61,8 @@ if (import.meta.env.DEV) {
     import('./plugins/runtime'),
     import('./plugins/registry'),
     import('./plugins/import'),
-  ]).then(([ui, game, session, library, nav, pluginRuntime, pluginRegistry, pluginImport]) => {
+    import('./utils/saveSlots'),
+  ]).then(([ui, game, session, library, nav, pluginRuntime, pluginRegistry, pluginImport, slots]) => {
     Object.assign(window, {
       __uiStore: ui.useUIStore,
       __gameStore: game.useGameStore,
@@ -78,6 +79,11 @@ if (import.meta.env.DEV) {
         ...pluginRegistry,
         importPluginFile: pluginImport.importPluginFile,
       },
+      /*
+        存档槽（2026-12）。切换槽会 reload，走查脚本没法靠点界面验 ——
+        点完页面就没了。把它露出来，脚本可以先切、再看 reload 后的状态。
+      */
+      __slots: slots,
     })
     console.log('[dev] store 已挂到 window：__uiStore / __gameStore / __sessionStore / __libraryStore / __navStore / __plugins')
   })

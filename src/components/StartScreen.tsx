@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, useCallback, startTransition, Sus
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Plus, Upload, Download, Settings, Trash2, Copy, Pencil, Play,
-  Users, Sliders, BookOpen, Layers, AlertTriangle, ChevronLeft, Eye, Search, X
+  Users, Sliders, BookOpen, Layers, AlertTriangle, ChevronLeft, Eye, Search, X,
+  ArrowLeft, Save,
 } from 'lucide-react'
 import { useLibraryStore } from '@/stores/library'
 import { useUIStore } from '@/stores/ui'
@@ -475,6 +476,32 @@ export function StartScreen() {
   }
 
   /*
+    存档页。单独一屏，与「插件」「叙事预设」同层。
+
+    之前存档管理埋在两个地方（标题页最底部、卡片库底部），都要滚到底才看见。
+    玩家要的是"保存多个存档切换游玩" —— 那是个每天用十几次的动作，
+    不该藏在页面末尾。抽成一屏之后，主菜单那张卡片上直接写着
+    「当前：雾都 1905 · 第 3 轮」，一眼就知道现在存在哪儿。
+  */
+  if (view.name === 'slots') {
+    return (
+      <div className="min-h-screen min-h-[100dvh] w-full bg-background text-text-primary flex flex-col">
+        <header className="flex items-center gap-2 px-3 py-2 border-b border-text-muted/15">
+          <button onClick={navBack} className="p-1.5 rounded hover:bg-surface/40" aria-label="返回">
+            <ArrowLeft size={16} />
+          </button>
+          <Save size={14} className="text-accent-lantern" />
+          <h1 className="text-sm font-serif font-bold">存档</h1>
+        </header>
+        <main className="flex-1 overflow-y-auto px-3 py-3 max-w-xl mx-auto w-full">
+          <SaveManager />
+          <WorldPackManager />
+        </main>
+      </div>
+    )
+  }
+
+  /*
     插件页。懒加载 —— 里面要处理 1.8 MB 的脚本，不该让每个只来开局的人
     都先付这笔下载。真正要用的人点一下，chunk 才来。
   */
@@ -518,6 +545,7 @@ export function StartScreen() {
             onHeroes={() => navPush({ name: 'heroes' })}
             onPresets={() => navPush({ name: 'presets' })}
             onPlugins={() => navPush({ name: 'plugins' })}
+            onSlots={() => navPush({ name: 'slots' })}
             onOpenSettings={() => setApiKeyModalOpen(true)}
             onPickWorld={id => beginSetup(id)}
           />
@@ -1048,12 +1076,16 @@ export function StartScreen() {
       </footer>
 
       {/*
-        存档管理入口。
-        放在标题界面而不是设置里：这是「数据安全」入口，要能被随手看到 ——
-        存档只在本机，配额满了之后写入会静默失败，用户需要一条自救路径。
+        ── 存档管理搬走了（2026-12）──
+
+        原来它挂在卡片墙这一屏的最底部。问题不是位置丑，是**找不到**：
+        这块面板要一路滚过几十张世界卡才露头，而它管的是每天要做的事
+        （换一局接着玩），不是一年做一次的备份。
+
+        现在它是主菜单上的一张卡片，单独一屏（`{ name: 'slots' }`）。
+        世界包管理留在这里 —— 那个确实是低频的整理动作。
       */}
       <div className="relative z-10 px-6 pb-4 max-w-xl mx-auto w-full">
-        <SaveManager />
         <WorldPackManager />
       </div>
     </div>

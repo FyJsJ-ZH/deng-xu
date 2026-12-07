@@ -4,6 +4,7 @@ import { StartScreen } from '@/components/StartScreen'
 import { useGameStore } from '@/stores/game'
 import { useSessionStore } from '@/stores/session'
 import { useBackNavigation } from '@/hooks/useBackNavigation'
+import { consumeAutoEnter } from '@/utils/saveSlots'
 import { lazyWithRetry, appLoadedCleanly } from '@/utils/lazyWithRetry'
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary'
 
@@ -56,6 +57,28 @@ function App() {
   }, [])
 
   /*
+    ── 切完存档槽，直接进游戏（2026-12）──
+
+    「切换存档」必须 reload（四个 store 的内存状态都是旧的），
+    但 reload 会把 `isGameStarted` 冲掉 —— 那个字段故意不持久化，
+    为的是刷新后总回到标题页。
+
+    于是切槽的体验会变成：切完 → 回到标题 → 还得再点一次「继续」。
+    对"来回对比两个走法"这种事来说，这一个多余的点击每天要按十几次。
+
+    所以 `switchToSlot` 在 reload 前留一个 sessionStorage 标记，
+    这里消费一次。只在历史非空、世界卡也在的时候进 ——
+    否则会进到一个空壳游戏界面（见上面那个一次性守卫）。
+  */
+  useEffect(() => {
+    if (!consumeAutoEnter()) return
+    const st = useGameStore.getState()
+    if (!st.history?.length) return
+    if (!useSessionStore.getState().world) return
+    st.resumeGame()
+  }, [])
+
+  /*
     一次性守卫：进了游戏界面但会话里没有世界卡（会话被清、换了浏览器、
     存档损坏等）时，绝不能停在游戏界面发一堆「尚未选择世界卡」——
     玩家没有任何按钮可点。这里直接退回卡库，让流程重新开始。
@@ -68,7 +91,6 @@ function App() {
     useGameStore.getState().returnToTitle()
     return null
   }
-
   return (
     /*
       ⚠️ **根级 Suspense 是安全网，别删。**

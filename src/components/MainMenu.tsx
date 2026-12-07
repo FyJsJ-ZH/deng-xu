@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  Play, BookOpen, Library, Settings, ChevronRight, ScrollText, Sparkles, Clock, X, UserRound, Feather, Puzzle,
+  Play, BookOpen, Library, Settings, ChevronRight, ScrollText, Sparkles, Clock, X, UserRound, Feather, Puzzle, Layers,
 } from 'lucide-react'
 import { useGameStore } from '@/stores/game'
 import { useSessionStore } from '@/stores/session'
@@ -9,6 +9,9 @@ import { useLibraryStore } from '@/stores/library'
 import { useUIStore } from '@/stores/ui'
 import { listRecent, forgetPlay, relativeTime, type RecentPlay } from '@/utils/recentPlays'
 import { getPluginList, subscribePlugins } from '@/plugins/registry'
+import {
+  getActiveSlotId, getSlotList, loadSlotList, subscribeSlots,
+} from '@/utils/saveSlots'
 
 /**
  * 主菜单 —— 打开网站后的第一屏。
@@ -32,13 +35,15 @@ export interface MainMenuProps {
   onPresets: () => void
   /** 打开「插件」——导入酒馆扩展脚本，改请求本身 */
   onPlugins: () => void
+  /** 打开「存档」——多槽切换，换一个局接着玩 */
+  onSlots: () => void
   onOpenSettings: () => void
   /** 点「最近玩过」里的某一条 → 直接用它开局 */
   onPickWorld: (worldId: string) => void
 }
 
 export function MainMenu({
-  onContinue, onNewGame, onWorldbook, onLibrary, onHeroes, onPresets, onPlugins, onOpenSettings, onPickWorld,
+  onContinue, onNewGame, onWorldbook, onLibrary, onHeroes, onPresets, onPlugins, onSlots, onOpenSettings, onPickWorld,
 }: MainMenuProps) {
   const world = useSessionStore(s => s.world)
   const history = useGameStore(s => s.history)
@@ -89,6 +94,26 @@ export function MainMenu({
   */
   const [pluginCount, setPluginCount] = useState(() => getPluginList().length)
   useEffect(() => subscribePlugins(() => setPluginCount(getPluginList().length)), [])
+
+  /*
+    存档槽的展示。索引在 IndexedDB 里，和插件的做法一样：订阅它自己的变更，
+    切完槽回到主菜单，副标题要跟着变。
+  */
+  const [slots, setSlots] = useState(() => getSlotList())
+  const [activeSlotId, setActiveSlotIdState] = useState<string | null>(() => getActiveSlotId())
+  useEffect(() => {
+    void loadSlotList().then(setSlots)
+    const sync = () => {
+      setSlots(getSlotList())
+      setActiveSlotIdState(getActiveSlotId())
+    }
+    const un = subscribeSlots(sync)
+    // 兜一次：切槽是"写 IndexedDB + reload"，回到标题时订阅可能已经错过那一次 emit
+    const t = setTimeout(sync, 300)
+    return () => { un(); clearTimeout(t) }
+  }, [])
+  const activeSlotName = slots.find(s => s.id === activeSlotId)?.name
+  const slotCount = slots.length
 
   /**
    * 「最近玩过」。
@@ -264,6 +289,21 @@ export function MainMenu({
             : `已装 ${pluginCount} 个`}
           onClick={onPlugins}
           delay={0.4}
+        />
+        {/*
+          存档槽。副标题写"当前在哪个槽"而不是"管理存档" ——
+          玩家点进来想知道的是"我现在这局存在哪儿"，不是"这里能干什么"。
+        */}
+        <MenuCard
+          icon={<Layers size={18} className="text-text-muted" />}
+          title="存档"
+          desc={activeSlotName
+            ? `当前：${activeSlotName}`
+            : slotCount > 0
+              ? `${slotCount} 个存档槽可切换`
+              : '存档多个局，随时切着玩'}
+          onClick={onSlots}
+          delay={0.45}
         />
       </div>
 

@@ -3,6 +3,7 @@ import { LogOut, Settings, BookOpen, X, Check } from 'lucide-react'
 import { useGameStore } from '@/stores/game'
 import { useUIStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session'
+import { SaveManager } from '@/components/SaveManager'
 
 /**
  * 游戏内的全局操作（返回标题 / 模型设置 / 世界信息）。
@@ -41,6 +42,20 @@ export function GameMenuActions({ className = '' }: { className?: string }) {
           )}
         </div>
       )}
+
+      {/*
+        ── 局内存档槽（2026-12）──
+
+        只给"存"，不给"切"。切换要 reload，人在局中时按下去等于
+        当场把他弹出去 —— 那种事该在标题界面做。
+
+        compact 版只留两个按钮：存到当前槽、另存为新槽。
+        玩家在局里想做的事只有一件："把现在这个走法留下来"，
+        因为下一轮就要覆盖掉它了。
+      */}
+      <div className="px-1 py-1.5 border-t border-text-muted/15">
+        <SaveManager compact />
+      </div>
 
       <button
         onClick={() => setApiKeyModalOpen(true)}
