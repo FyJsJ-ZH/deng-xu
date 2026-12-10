@@ -33,6 +33,7 @@ import {
 } from '@/utils/historyArchive'
 import { computeStats, startingItemsOf } from '@/utils/runRebuild'
 import { describeEmptyNarrative, describeEmptySettlement } from '@/utils/engineErrors'
+import { gameTimeForModel } from '@/utils/gameTime'
 import { slimCharactersForAnalysis } from '@/utils/analysisContext'
 
 /**
@@ -609,7 +610,12 @@ export function buildAnalysisPayload(args: {
       characters: slimCharactersForAnalysis(s.characters),
       location: s.location,
       sceneId: s.sceneId,
-      time: s.time,
+      /*
+        模糊时间的世界里 `time.label` 有值，`gameTimeForModel` 会把它换成
+        一句话、并且**不给年月日** —— 给了模型就会去算一个它算不对的日历
+        （"三天后，1953 年 1 月 7 日"）。见 utils/gameTime.ts。
+      */
+      time: gameTimeForModel(s.time),
       /** 这一轮是第几轮 —— 数据 AI 写时间线时要抄这个数字 */
       turn: args.turnNumber,
       /** 已经记下的三层记忆，避免它把同一件事反复重新记录 */

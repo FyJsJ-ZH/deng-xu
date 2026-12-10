@@ -1239,6 +1239,96 @@ export function CardEditor() {
                     开启后「世界观」页里写的固定剧情节点会被自动触发。
                   </span>
                 </label>
+
+                {/*
+                  ── 起始时间（2026-12）──
+
+                  玩家要的是「给世界书添加可自定义起始时期，用于那种有历史事件的
+                  同人世界书确定时间轴」。
+
+                  两种模式不是"精确度"的差别：
+                    · 有坐标 → 给年月日，模型据此判断季节与历史事件是否已发生
+                    · 只知道年代 → 给一句话，一个数字都不给（给了它就敢算日期）
+                */}
+                <div className="space-y-2 pt-2 border-t border-text-muted/15">
+                  <div className="text-xs font-serif text-text-secondary">起始时间</div>
+                  <p className="text-[10px] text-text-muted leading-relaxed">
+                    不填就是「1 年 1 月 1 日 09:00」。写同人、或世界里有真实历史事件时，
+                    填了模型才知道现在是哪一年。
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {([
+                      { v: 'default', label: '默认', hint: '不设置，从 1-01-01 09:00 开始' },
+                      { v: 'exact', label: '具体日期', hint: '给出年月日，模型据此算季节与历史进度' },
+                      { v: 'vague', label: '模糊时期', hint: '只知道年代（「1950 年代的某个冬天」），一个日期都不给模型' },
+                    ] as const).map(o => {
+                      const cur = draft.story.startTime?.mode ?? 'default'
+                      const on = cur === o.v
+                      return (
+                        <button
+                          key={o.v}
+                          type="button"
+                          title={o.hint}
+                          onClick={() => patchStory({
+                            startTime: o.v === 'default'
+                              ? undefined
+                              : { ...(draft.story.startTime ?? {}), mode: o.v },
+                          })}
+                          className={`px-2.5 py-1 text-[11px] rounded border transition-colors ${on
+                            ? 'border-accent-lantern/60 text-accent-lantern bg-accent-lantern/10'
+                            : 'border-text-muted/30 text-text-muted hover:text-text-primary hover:border-text-muted/60'}`}
+                        >
+                          {o.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {(draft.story.startTime?.mode === 'exact') && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {([
+                        { k: 'year', label: '年', w: 'w-20', min: 1, max: 99999 },
+                        { k: 'month', label: '月', w: 'w-16', min: 1, max: 12 },
+                        { k: 'day', label: '日', w: 'w-16', min: 1, max: 31 },
+                        { k: 'hour', label: '时', w: 'w-16', min: 0, max: 23 },
+                        { k: 'minute', label: '分', w: 'w-16', min: 0, max: 59 },
+                      ] as const).map(f => (
+                        <label key={f.k} className="flex items-center gap-1 text-[10px] text-text-muted">
+                          {f.label}
+                          <input
+                            type="number"
+                            min={f.min}
+                            max={f.max}
+                            className={`${inputCls} ${f.w}`}
+                            placeholder={f.k === 'year' ? '1942' : '1'}
+                            value={draft.story.startTime?.[f.k] ?? ''}
+                            onChange={e => {
+                              const raw = e.target.value
+                              patchStory({
+                                startTime: {
+                                  ...(draft.story.startTime ?? { mode: 'exact' }),
+                                  mode: 'exact',
+                                  [f.k]: raw === '' ? undefined : Number(raw),
+                                },
+                              })
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {(draft.story.startTime?.mode === 'vague') && (
+                    <input
+                      className={inputCls}
+                      placeholder="例：1950 年代的某个冬天 / 大晟三年·春 / 雾起时，无年无月"
+                      value={draft.story.startTime?.label ?? ''}
+                      onChange={e => patchStory({
+                        startTime: { mode: 'vague', label: e.target.value },
+                      })}
+                    />
+                  )}
+                </div>
               </div>
             </div>
           )}

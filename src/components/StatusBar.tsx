@@ -4,6 +4,7 @@ import { useSessionStore } from '@/stores/session';
 import { useUIStore } from '@/stores/ui';
 import { shortIdentityLabel } from '@/components/StatusPanel';
 import { MapPin, Clock, User, BookOpen, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
+import { formatGameTime } from '@/utils/gameTime';
 
 export function StatusBar() {
   const { location, time, identity, story } = useGameStore();
@@ -20,10 +21,12 @@ export function StatusBar() {
   const selfIdentity = shortIdentityLabel(playerBackground);
   const [isExpanded, setIsExpanded] = useState(false);
 
-  const formatTime = (t: typeof time) => {
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    return `${t.year}-${pad(t.month)}-${pad(t.day)} ${pad(t.hour)}:${pad(t.minute)}`;
-  };
+  /*
+    时间显示走 `formatGameTime`（2026-12）：模糊时间只有一句话
+    （「1950 年代的某个冬天」），没有年月日可格式化。
+    之前这里硬拼 `YYYY-MM-DD HH:MM`，那种世界会显示成一串没意义的数字。
+  */
+  const formatTime = (t: typeof time) => formatGameTime(t);
 
   return (
     <div className="w-full bg-zinc-900 border-b border-zinc-800 text-xs font-mono text-zinc-400 select-none relative z-30">

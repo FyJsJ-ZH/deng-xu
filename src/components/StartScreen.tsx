@@ -70,6 +70,7 @@ function ScreenLoading({ label }: { label: string }) {
 }
 
 import { parseCardFile } from '@/utils/cardImport'
+import { formatGameTime } from '@/utils/gameTime'
 import { downloadFile, timestampSuffix } from '@/utils/files'
 
 /**
@@ -340,10 +341,8 @@ export function StartScreen() {
     return ''
   }, [history])
 
-  const fmtTime = (t: typeof gameTime) => {
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${t.year}-${pad(t.month)}-${pad(t.day)} ${pad(t.hour)}:${pad(t.minute)}`
-  }
+  // 模糊时间只有一句话，硬拼年月日会显示成没意义的数字（2026-12）
+  const fmtTime = (t: typeof gameTime) => formatGameTime(t)
 
   /**
    * 继续上次的进度：状态本来就在，只需要重新打开游戏界面。

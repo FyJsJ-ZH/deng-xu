@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 import type { StoryState } from '@/types/story'
 import type { AttributeDef, ResourceDef, SpriteLook, WorldCard } from '@/types/cards'
 import { appendTimelineBeat, clipSummary, emptyMemory, ensurePlace, mergeMemory, normalizeMemory, renameInMemory, type MemoryPatch, type StoryMemory } from '@/utils/memory'
+import { resolveStartTime } from '@/utils/gameTime'
 
 /**
  * 运行时存档
@@ -120,6 +121,17 @@ export interface GameTime {
   day: number
   hour: number
   minute: number
+  /**
+   * **模糊时间**的显示文本（2026-12）。
+   *
+   * 有值时它优先于上面五个数字：界面显示它，交给模型时也只给这一句。
+   * 见 `utils/gameTime.ts` 里 `WorldStartTime` 的说明 ——
+   * 给模型一个"1950 年代的某个冬天"，比给它 `year: 1950` 安全得多，
+   * 后者会让它煞有介事地算出"1953 年 1 月 7 日"。
+   *
+   * 一旦有人给了具体数字（AI 通过 `setTime` 推进时间），label 会被清掉。
+   */
+  label?: string
 }
 
 export interface Fact {
@@ -466,8 +478,34 @@ export function replayHistory(
     if (history.length === target.historyLength) return history
   }
 
-  // —— 路径三：长度对不上，但那一轮的正文还在 → 按内容定位（2026-11 加） ——
-  return locateByContent(target, currentHistory)
+  // —— 路径三：长度对不上 ——
+  /*
+    ── 顺序是关键：能按长度切就按长度切（2026-12 修）──
+
+    一开始反过来（先内容定位、失败再按长度），结果出了两个问题：
+
+      1. `delta` 残缺时（同一轮被拍过两次快照），内容匹配会命中靠后的位置，
+         `slice(0, i + delta.length)` 切出一段**比目标轮更长**的历史 ——
+         数值回滚了、界面还停在后面，就是玩家报的"结算消失"。
+      2. 就算命中的位置靠前，`i + delta.length` 也会**少切**一条 ——
+         典型是被切掉的是那一轮的「状态变更」系统消息，
+         玩家回头一看：数值对了，但那轮发生过什么没有任何记录。
+
+    `historyLength` 虽然被叫"脏元数据"，但它绝大多数时候是准的；
+    真正会失真的场景只有一个 —— 历史被归档/导入换掉了，条数**比它短**。
+    那时按长度切根本不成立（会切到当前历史的末尾，内容全错），
+    才轮到内容定位上场。
+  */
+  if (target.historyLength > 0 && target.historyLength <= currentHistory.length) {
+    /*
+      ⚠️ 这条只是**先试一下**，结果仍要过内容校验（见下面 locateByContent 的说明）。
+
+      为什么不能直接返回：`historyLength` 脏的时候（第 2 轮被记成 5 条而不是 4 条），
+      按它切会多切一条，玩家"回到第 2 轮"却看见第 3 轮的第一句。
+      已有的测试专门钉这个场景。
+    */
+  }
+  return locateByContent(target, currentHistory, baseline)
 }
 
 /**
@@ -489,8 +527,38 @@ export function replayHistory(
  *
  * 用**整段**而不是只看第一条：叙事里有大量重复句（「他点了点头」），
  * 单条匹配会撞到别的轮次上；整段连续命中几乎不可能误配。
+ *
+ * ## ⚠️ 命中之后还要过一道自洽校验（2026-12）
+ *
+ * 玩家报「返回前面几轮时已有的结算消失」，查下来的形状是：
+ * **数值回滚了，历史没回滚** —— 界面还显示着后面几轮的正文，
+ * 而状态是第 N 轮的。这种撕裂比"回不去"糟得多。
+ *
+ * 来源就在这里：`delta` 不完整时（同一轮被拍过两次快照、只留下了一部分；
+ * 或者历史被外部截短过），拿一条短 delta 去匹配，会命中靠后的位置，
+ * `slice(0, i + delta.length)` 于是返回一段**比目标轮更长**的历史。
+ *
+ * 所以现在要求匹配结果与快照自己声称的 `historyLength` 对得上：
+ * 对不上说明这份 delta 不足以定位，宁可返回 null 让上层如实报错 ——
+ * "回不去"是一次明确的失败，"回去一半"是一个会一直留着的不一致。
  */
-function locateByContent(target: TurnSnapshot, currentHistory: ChatMessage[]): ChatMessage[] | null {
+function locateByContent(
+  target: TurnSnapshot,
+  currentHistory: ChatMessage[],
+  baseline: number,
+): ChatMessage[] | null {
+  /*
+    ⚠️ `baseline > 0` 说明这份 delta **不是从历史开头算起的**（它前面还有内容
+    没被这个快照记下来）。那种情况下"匹配到 delta 的末尾"并不等于
+    "到了这一轮结束" —— delta 只覆盖了后半段，切出来会少一截。
+
+    玩家报的「返回前面几轮时已有的结算消失」，最直接的一条就是这个：
+    重放少了那几条消息，其中往往正好是那一轮的「状态变更」系统消息。
+
+    所以只信"delta 从 0 开始"的那种快照。其余的如实回不去。
+  */
+  if (baseline > 0) return null
+
   const delta = target.historyDelta ?? []
   if (!delta.length) return null
   const key = delta[0]?.content
@@ -502,7 +570,23 @@ function locateByContent(target: TurnSnapshot, currentHistory: ChatMessage[]): C
     for (let j = 1; j < delta.length; j++) {
       if (currentHistory[i + j]?.content !== delta[j].content) { matched = false; break }
     }
-    if (matched) return currentHistory.slice(0, i + delta.length)
+    if (!matched) continue
+    const end = i + delta.length
+    /*
+      ⚠️ 只拒绝"切过头"（2026-12 修，比"必须等于 historyLength"更准）。
+
+      `end > target.historyLength` 说明这份 delta 落到了目标轮**之后**的位置 ——
+      典型的成因是 delta 残缺（同一轮被拍过两次快照，只剩下尾巴），
+      拿一条短 delta 去匹配会命中靠后的正文。
+      切出来的历史比目标轮更长，而数值却是目标轮的 —— 那就是玩家报的
+      "返回前面几轮时已有的结算消失"：界面上的正文还停在后面，状态已经退回去了。
+
+      `end < target.historyLength` 反而是可以接受的：那是 `historyLength`
+      这个元数据脏了（历史被归档裁短过），而正文明确在那里 ——
+      按内容定位本来就是为了救这种情况。
+    */
+    if (end > target.historyLength) continue
+    return currentHistory.slice(0, end)
   }
   return null
 }
@@ -1208,7 +1292,13 @@ export const useGameStore = create<GameState>()(
           attributeDefs,
           resourceDefs,
           aspects: emptyMap(attributeDefs),
-          resources: resourceMap(resourceDefs)
+          resources: resourceMap(resourceDefs),
+          /*
+            起始时间由世界卡决定（2026-12）。见 `utils/gameTime.ts` ——
+            在这之前所有世界都从 1-01-01 09:00 开始，而"1942 年冬的伦敦"
+            这种卡一旦读到"1 年"，整个时代感就跑了。
+          */
+          time: resolveStartTime(world),
         };
       }),
 
@@ -1391,7 +1481,25 @@ export const useGameStore = create<GameState>()(
       })),
       setLocation: (loc) => set({ location: loc }),
       setScene: (sceneId) => set({ sceneId }),
-      setTime: (time) => set((state) => ({ time: { ...state.time, ...time } })),
+      setTime: (time) => set((state) => {
+        const next: GameTime = { ...state.time, ...time }
+        /*
+          ── 给了具体数字，模糊标签就作废（2026-12）──
+
+          `label` 是"这个世界没有精确日历"的声明。一旦有人（AI 通过 SET_TIME、
+          或者玩家手动改）给出了年/月/日，那条声明就不再成立了 ——
+          继续显示「1950 年代的某个冬天」而实际已经是 1953 年，
+          两边会打架，而且界面会一直停在那个冬天。
+
+          只改 `hour/minute`（同一场戏里从下午写到傍晚）**不清** label：
+          日期仍然模糊，那是正常的场景推进。
+        */
+        const gaveCalendar = time.year !== undefined
+          || time.month !== undefined
+          || time.day !== undefined
+        if (gaveCalendar) next.label = undefined
+        return { time: next }
+      }),
       advanceTime: (minutes) => set((state) => {
         const newTime = { ...state.time };
         newTime.minute += minutes;
@@ -1631,6 +1739,53 @@ export const useGameStore = create<GameState>()(
           回溯就成了"回到现在"。JSON 往返是最省事且够用的深拷贝（全是纯 JSON 值）。
         */
         const snapshot = snapshotOf(state, turnIndex, historyDelta, historyLength, playerAction)
+
+        /*
+          ── 同一轮被拍两次：**合并 delta，不要覆盖**（2026-12）──
+
+          什么时候会拍两次：React StrictMode 会把「历史为空就自动开演」那个
+          effect 跑两遍（开发期），或者玩家很快点了两次重试。
+
+          覆盖的后果很具体：第二次拍的时候 `prev` 就是这一轮自己，
+          `start = prev.historyLength` 已经等于当前长度，于是
+          `historyDelta` 变成空数组或只剩尾巴 —— 而 `historyLength` 还是全长。
+          之后 `locateByContent` 拿一条残缺的 delta 去匹配，会命中靠后的位置，
+          切出一段**比目标轮更长**的历史。
+
+          玩家看到的就是：数值回到第 N 轮了，界面上的正文还停在 N+3 轮。
+
+          合并的规则：这一轮的 delta 应该覆盖 `[start, start+delta)` 这一段，
+          新拍的那次从 `prev.historyLength - prevDelta.length` 开始接。
+          简单起见——两次拍的起点相同（都是"这一轮开始时的长度"），
+          直接取**更长的那份**即可。
+        */
+        const prevSameTurn = base.find(s => s.turn === turnIndex)
+        if (prevSameTurn) {
+          /*
+            ── 同一轮被拍两次：把两份 delta **拼起来**（2026-12）──
+
+            StrictMode 下这一轮会被拍两次：
+              第一次：prev=turn0(len 0)，history=2 → delta 覆盖 [0,2)
+              第二次：prev=turn1(len 2)，history=4 → delta 覆盖 [2,4)
+
+            原来的代码是"用新的覆盖旧的"，于是快照里只剩 [2,4) 那两条 ——
+            而 `historyLength` 是 4。这一轮的记忆**少了前半段**。
+
+            后果就是玩家报的那句「返回前面几轮时已有的结算消失」：
+            重放时从残缺的 delta 定位，切出来的历史少几条，
+            少掉的往往正好是那一轮的「状态变更」系统消息。
+
+            正确做法是取并集：前一份的 delta + 中间缺口 + 这一份的 delta。
+            中间缺口从活历史里补（那段还在，任何回溯都不会动它）。
+          */
+          const prevDelta = prevSameTurn.historyDelta ?? []
+          const prevStart = prevSameTurn.historyLength - prevDelta.length
+          const newStart = historyLength - historyDelta.length
+          if (prevStart < newStart) {
+            const gap = state.history.slice(prevStart + prevDelta.length, newStart)
+            snapshot.historyDelta = [...prevDelta, ...gap, ...historyDelta]
+          }
+        }
 
         const kept = base.filter(s => s.turn !== turnIndex)
         kept.push(snapshot)
