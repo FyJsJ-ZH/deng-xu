@@ -3,7 +3,7 @@ import { useGameStore, countTurns, type GameState, type TokenUsage } from '@/sto
 import { useSessionStore } from '@/stores/session'
 import { useUIStore } from '@/stores/ui'
 import { useMetaStore } from '@/stores/meta'
-import { llmChat, extractContent, extractReasoning, parseSseLine, suggestMaxTokens, suggestJsonMaxTokens, withThinkingReserve, isReasonerModel, isThinkingByDefault, willThink, watchIdle, withDeadline, type ChatMessage } from '@/api/llm'
+import { llmChat, extractContent, extractReasoning, parseSseLine, pickTextFromToolArgs, suggestMaxTokens, suggestJsonMaxTokens, withThinkingReserve, isReasonerModel, isThinkingByDefault, willThink, watchIdle, withDeadline, type ChatMessage } from '@/api/llm'
 import { parseModelJson } from '@/api/jsonRepair'
 import {
   buildNarrativePromptParts,
@@ -1977,6 +1977,8 @@ export function useGameEngine(): GameEngineReturn {
         let finishReason = ''
         /** 回包里的 model 只记一次（每个 chunk 都带同一个值，没必要反复写 store） */
         let responseModelSeen = false
+        /** 累积 tool call 参数 —— 正文可能整段被塞在里面，见下面兜底那段 */
+        let toolArgs = ''
 
         try {
           while (true) {
@@ -2008,6 +2010,7 @@ export function useGameEngine(): GameEngineReturn {
                 reasoningStats.chunks++
                 setStreamingReasoning(reasoning)
               }
+              if (chunk.toolArgs) toolArgs += chunk.toolArgs
               if (chunk.content) {
                 text += chunk.content
                 setStreamingContent(text)
@@ -2031,6 +2034,43 @@ export function useGameEngine(): GameEngineReturn {
           if (tail?.content) {
             text += tail.content
             setStreamingContent(text)
+          }
+          if (tail?.toolArgs) toolArgs += tail.toolArgs
+
+          /*
+            ── 正文被塞进工具调用时的兜底（2026-12）──
+
+            玩家截图：正文整段消失，只剩一堆「获得物品 / 人物更新」，
+            思维链里写着 `Caches loaded. Executing submit_story_output.`。
+
+            模型把正文放进了 tool call 的 arguments，而我们只读 `content`。
+            我们自己的请求体里没有 `tools`，那是**插件注入**的
+            （"工具+排版协同"这类，目的是把正文伪装成结构化数据绕审查）。
+            它本该在 fetch 层转回来，某些形状下没转成功。
+
+            这里在流结束时把参数拼起来再捞一次 —— 插件没接住的，我们接住。
+          */
+          if (!text.trim() && toolArgs) {
+            const recovered = pickTextFromToolArgs(toolArgs)
+            if (recovered) {
+              text = recovered
+              setStreamingContent(text)
+              console.warn('[stream] 正文取自 tool_calls.arguments（插件注入的工具没有转回正文）')
+              /*
+                这条要说给玩家听。
+
+                他看到的两个现象 —— 正文整段消失、以及"正文卡在最后一瞬间才出" ——
+                其实是同一件事：正文没有走 `content` 流，而是被包进了 tool call 的
+                arguments。我们只能等参数拼完才捞得出来，所以它必然是在最后出现。
+
+                不是 Bug，但也不是他想要的东西，得让他知道开关在哪。
+              */
+              useUIStore.getState().setStatusMessage(
+                '这一轮的正文被包在工具调用里（插件注入的），只能在最后拼出来 —— '
+                + '所以没有流式效果。想要字一个个出来，去「插件」页把注入工具的插件停用。',
+              )
+              setTimeout(() => useUIStore.getState().setStatusMessage(null), 8000)
+            }
           }
 
           return { text, reasoning, finishReason, streamUsage, streamed: true }

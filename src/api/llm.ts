@@ -1048,6 +1048,20 @@ export interface ParsedChunk {
   content?: string;
   reasoning?: string;
   /**
+   * 流里累积的 **tool call 参数**（2026-12）。
+   *
+   * 玩家截图里正文整段消失，界面上只剩一堆「获得物品 / 人物更新」，
+   * 而「思维链」里写着 `Caches loaded. Executing submit_story_output.` ——
+   * 模型没有把正文放进 `content`，而是塞进了一个 **工具调用** 的 arguments。
+   *
+   * 我们自己的请求体里从来没有 `tools`（见 `buildBody`），所以这个工具是
+   * **插件注入的**（那只双马尾就在做"工具+排版协同"）。它本该在 fetch 层
+   * 把 tool call 转回正文，但某些形状下没转成功 —— 于是正文在我们这里就是空的。
+   *
+   * 拿不到 `content` 时，这两段拼接起来还能把正文捡回来。
+   */
+  toolArgs?: string;
+  /**
    * 这一段的 `finish_reason`。
    *
    * 通常只有最后一个 chunk 才有；`'length'` 表示**输出撞到 token 上限**。
@@ -1126,25 +1140,99 @@ export function parseSseLine(line: string): ParsedChunk | null {
     // 字段名比想象的多，见 extractReasoning 那段说明
     const reasoning = extractReasoning(json);
     if (reasoning) chunk.reasoning = reasoning;
+    /*
+      工具调用的参数（流式是**分片**来的，调用方要自己拼）。
+      见 `ParsedChunk.toolArgs` 那段：正文可能整个被塞在这里面。
+    */
+    const toolArgs = delta.tool_calls?.[0]?.function?.arguments;
+    if (typeof toolArgs === 'string' && toolArgs) chunk.toolArgs = toolArgs;
     const finish = json.choices?.[0]?.finish_reason;
     if (typeof finish === 'string' && finish) chunk.finishReason = finish;
     if (typeof json.model === 'string' && json.model) chunk.model = json.model;
     // ⚠️ finishReason 也要算"有效的 chunk"：只有它在、内容为空的那一段
     // （每个流最后几乎都有一帧这样的）如果被丢掉，截断就永远判不出来。
-    return chunk.content || chunk.reasoning || chunk.finishReason || chunk.model ? chunk : null;
+    return chunk.content || chunk.reasoning || chunk.toolArgs || chunk.finishReason || chunk.model ? chunk : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * 从工具调用的参数里把**正文**捡回来（2026-12）。
+ *
+ * ## 为什么会需要
+ *
+ * 玩家截图：正文整段消失，界面只剩「获得物品 / 人物更新」，
+ * 思维链里写着 `Caches loaded. Executing submit_story_output.`。
+ *
+ * 模型把正文塞进了一个 tool call。我们的请求体里没有 `tools`，
+ * 所以那是**插件注入**的（"工具+排版协同"那一类，目的是把正文伪装成
+ * 结构化数据以绕过渠道审查）。它本该在 fetch 层转回来，但某些形状没转成功。
+ *
+ * 于是正文在 `message.tool_calls[0].function.arguments` 里躺着，
+ * 而我们只读 `content` —— 空。
+ *
+ * ## 怎么取
+ *
+ * 参数是一段 JSON 字符串。常见形状：
+ *   `{"text": "..."}` / `{"content": "..."}` / `{"story": "..."}`
+ *   `{"paragraphs": ["...", "..."]}`
+ *
+ * 不猜字段名，直接**取最长的那个字符串**（正文永远是那段 JSON 里最长的东西），
+ * 数组则按顺序拼起来。这样不管插件用什么键名都能捞出来。
+ */
+export function pickTextFromToolArgs(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // 不是 JSON —— 有可能整段参数就是正文
+    return raw.trim().length > 20 ? raw : '';
+  }
+  if (typeof parsed === 'string') return parsed;
+
+  let best = '';
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 4 || v == null) return;
+    if (typeof v === 'string') {
+      if (v.length > best.length && v.trim().length > 20) best = v;
+      return;
+    }
+    if (Array.isArray(v)) {
+      // 数组按顺序拼（"paragraphs": ["第一段", "第二段"]）
+      const joined = v.filter(x => typeof x === 'string').join('\n\n');
+      if (joined.length > best.length && joined.trim().length > 20) best = joined;
+      for (const item of v) walk(item, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const val of Object.values(v as Record<string, unknown>)) walk(val, depth + 1);
+    }
+  };
+  walk(parsed, 0);
+  return best;
 }
 
 /** 从非流式响应里取出正文 */
 export function extractContent(response: any): string {
   const message = response?.choices?.[0]?.message;
   if (!message) return '';
-  if (typeof message.content === 'string') return message.content;
+  if (typeof message.content === 'string' && message.content.trim()) return message.content;
   // 部分服务商返回 content 数组
   if (Array.isArray(message.content)) {
-    return message.content.map((c: any) => (typeof c === 'string' ? c : c?.text || '')).join('');
+    const joined = message.content.map((c: any) => (typeof c === 'string' ? c : c?.text || '')).join('');
+    if (joined.trim()) return joined;
+  }
+  /*
+    兜底：正文被塞进了工具调用（见 `pickTextFromToolArgs`）。
+    `content` 为空但 `tool_calls` 有东西时，从参数里捞 —— 捞不到就还是空，
+    上层会照常报"模型没写正文"，不会静默变成别的东西。
+  */
+  const args = message.tool_calls?.[0]?.function?.arguments;
+  if (args !== undefined) {
+    const text = pickTextFromToolArgs(args);
+    if (text) return text;
   }
   return '';
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { llmChat, parseSseLine, extractReasoning, DEFAULT_LLM_CONFIG } from '@/api/llm'
+import { llmChat, parseSseLine, extractReasoning, extractContent, pickTextFromToolArgs, DEFAULT_LLM_CONFIG } from '@/api/llm'
 import type { LLMConfig } from '@/types/cards'
 
 /**
@@ -214,5 +214,74 @@ describe('extractReasoning：认得出各家叫法', () => {
       const line = `data: ${JSON.stringify({ choices: [{ delta: { [key]: 'x' } }] })}`
       expect(parseSseLine(line)?.reasoning, key).toBe('x')
     }
+  })
+})
+
+/*
+  ── 正文被包进工具调用（2026-12）──────────────────────────────
+
+  玩家截图：正文整段消失，界面只剩「获得物品 / 人物更新」，
+  思维链里写着 `Caches loaded. Executing submit_story_output.`。
+
+  我们的请求体里从来没有 `tools`，所以那个工具是**插件注入**的
+  （"工具+排版协同"那一类）。它本该在 fetch 层转回正文，某些形状下没转成功，
+  于是正文躺在 `tool_calls[0].function.arguments` 里，而我们只读 `content`。
+
+  这里只测"捞得出来"这件事，不测插件行为。
+*/
+describe('pickTextFromToolArgs：从工具参数里捞正文', () => {
+  it('常见键名都能取到（取最长的那个字符串）', () => {
+    const body = '雾从河面升上来，街灯一盏盏亮了。'.repeat(3)
+    for (const key of ['text', 'content', 'story', 'output', 'narrative']) {
+      const args = JSON.stringify({ [key]: body, tool: 'submit_story_output' })
+      expect(pickTextFromToolArgs(args), key).toBe(body)
+    }
+  })
+
+  it('段落数组按顺序拼起来', () => {
+    const args = JSON.stringify({
+      paragraphs: ['第一段正文，足够长到不会被当成噪音。', '第二段正文，同样足够长。'],
+    })
+    expect(pickTextFromToolArgs(args)).toContain('第一段正文')
+    expect(pickTextFromToolArgs(args)).toContain('第二段正文')
+  })
+
+  it('不是 JSON 时，整段当正文（但太短的不算）', () => {
+    expect(pickTextFromToolArgs('这是一段没有 JSON 包装的正文，长度足够。')).toBe('这是一段没有 JSON 包装的正文，长度足够。')
+    expect(pickTextFromToolArgs('ok')).toBe('')
+  })
+
+  it('空值与垃圾输入返回空串，而不是抛异常', () => {
+    expect(pickTextFromToolArgs(undefined)).toBe('')
+    expect(pickTextFromToolArgs('')).toBe('')
+    expect(pickTextFromToolArgs('{')).toBe('')
+    expect(pickTextFromToolArgs(JSON.stringify({ small: 1 }))).toBe('')
+  })
+
+  it('extractContent 在 content 为空时会去 tool_calls 里找', () => {
+    const body = '他把刀搁在桌上，刀尖朝着门口。'.repeat(3)
+    const res = {
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'x', type: 'function', function: { name: 'submit_story_output', arguments: JSON.stringify({ text: body }) } }],
+        },
+      }],
+    }
+    expect(extractContent(res)).toBe(body)
+  })
+
+  it('content 有内容时不去碰 tool_calls（避免把结构化数据当正文）', () => {
+    const res = {
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: '这是真正的正文。',
+          tool_calls: [{ function: { arguments: JSON.stringify({ text: '别的什么东西' }) } }],
+        },
+      }],
+    }
+    expect(extractContent(res)).toBe('这是真正的正文。')
   })
 })
