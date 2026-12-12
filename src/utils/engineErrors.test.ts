@@ -126,3 +126,39 @@ describe('结算空返回归因', () => {
     expect(msg).toContain('试了 2 档额度')
   })
 })
+
+/*
+  ── 「一秒就报空」必须和「等了三分半」分开说（2026-12）──
+
+  玩家原话：「才把我的行动发过去一秒就连续只思考不落笔吗？」
+
+  他抓的是两处不对：一是"一秒"根本来不及想，二是"连着几次"而自动重试是关的。
+  所以这里断言三件事：用时进文案、finish_reason 进文案、不再写"连着几次"。
+*/
+describe('空叙事的用时与 finish_reason', () => {
+  it('一秒返回 → 文案写"用时 0.x 秒就返回了空包"', () => {
+    const msg = describeEmptyNarrative({ finishReason: 'stop', elapsedMs: 1200 })
+    expect(msg).toContain('秒就返回了空包')
+    expect(msg).toContain('finish_reason=stop')
+    expect(msg).not.toContain('连着几次')
+  })
+
+  it('等很久才回空 → 写成"等了 N 秒"', () => {
+    const msg = describeEmptyNarrative({ finishReason: 'stop', elapsedMs: 210_000 })
+    expect(msg).toContain('等了 210 秒')
+  })
+
+  it('finish_reason=tool_calls → 直接指向插件，别说"只思考没落笔"', () => {
+    const msg = describeEmptyNarrative({ finishReason: 'tool_calls', elapsedMs: 900 })
+    expect(msg).toContain('工具调用')
+    expect(msg).toContain('插件')
+    // 这条最容易被误读成"模型想太多"，所以明确不许出现
+    expect(msg).not.toContain('只思考')
+  })
+
+  it('撞上限时也带上用时（玩家要判断是"额度不够"还是"很快就放弃"）', () => {
+    const msg = describeEmptyNarrative({ finishReason: 'length', maxTokens: 8192, elapsedMs: 43_000 })
+    expect(msg).toContain('8192')
+    expect(msg).toContain('43 秒')
+  })
+})

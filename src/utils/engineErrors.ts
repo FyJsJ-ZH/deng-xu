@@ -30,6 +30,16 @@ export interface EmptyNarrativeInfo {
   maxTokens?: number
   /** 是不是默认会思考的模型 */
   thinkingLikely?: boolean
+  /**
+   * 从发出到拿到空包用了多久（毫秒，2026-12）。
+   *
+   * 玩家原话：「才把我的行动发过去一秒就连续只思考不落笔吗？」
+   *
+   * 一秒就返回空包，说明上游**根本没打算写** —— 不是"想了很久才放弃"，
+   * 而是它读到一个让它直接收尾的东西（工具调用、拒答、或者请求本身被拒）。
+   * 把用时写进文案，"等了三分钟"和"一秒"就不会再被同一句话描述。
+   */
+  elapsedMs?: number
 }
 
 /** 思考链 + 正文的最小可用额度：低于这个数，思考模式几乎必然把正文饿死 */
@@ -40,6 +50,12 @@ export function describeEmptyNarrative(info: EmptyNarrativeInfo): string {
     ? `${Math.floor(info.maxTokens)} token`
     : '当前上限'
   const hasReasoning = !!info.reasoning?.trim()
+  const took = typeof info.elapsedMs === 'number' && info.elapsedMs > 0
+    ? (info.elapsedMs < 10_000
+      ? `用时 ${(info.elapsedMs / 1000).toFixed(1)} 秒就返回了空包`
+      : `等了 ${Math.round(info.elapsedMs / 1000)} 秒，回的是空包`)
+    : ''
+  const finish = (info.finishReason || '').trim()
   /*
     ⚠️ **别只认小写 `length`**（2026-11，玩家连报两轮「正文回空」）。
 
@@ -51,35 +67,57 @@ export function describeEmptyNarrative(info: EmptyNarrativeInfo): string {
   */
   const hitLimit = isLimitFinish(info.finishReason)
 
+  /*
+    ── 工具调用导致的空（2026-12）──
+
+    玩家原话：「才把我的行动发过去一秒就连续只思考不落笔吗？」
+
+    一秒返回空包，`finish_reason` 是 `tool_calls` —— 模型把回复整个放进了
+    工具调用，`content` 一个字节都没有。而工具定义不是我们发的
+    （`buildBody` 里没有 `tools`），是插件注入的。
+
+    这种情况说"只思考没落笔"是错的：它没在想，它是**按插件的剧本走了另一条路**。
+    玩家会去查模型、查额度，全查错地方。
+  */
+  if (/tool_?call/i.test(finish)) {
+    return `模型的回复走了工具调用（finish_reason=${finish}），正文一个字都没放进 content`
+      + (took ? `（${took}）` : '') + '。'
+      + '工具定义不是本应用发出的 —— 多半是插件往请求里注入了 tools。'
+      + '去「插件」页把注入工具的插件停用，或者关掉插件总闸再试。'
+  }
+
   if (hitLimit && hasReasoning) {
     return `思考链把 ${limit} 的额度用完了，正文一个字都还没开始写。`
-      + '把「单次回复上限」留空（让程序按篇幅推算，它会自动给思考留出余量），'
+      + (took ? `（${took}）` : '') + '把「单次回复上限」留空（让程序按篇幅推算，它会自动给思考留出余量），'
       + '或者在模型设置里把「思考模式」改成「关闭」。'
   }
 
   if (hitLimit) {
     return `这一轮撞到了 ${limit} 的输出上限，正文还没写出来就被切断了。`
-      + '把「单次回复上限」调大一些（或者直接留空）。'
+      + (took ? `（${took}）` : '') + '把「单次回复上限」调大一些（或者直接留空）。'
   }
 
   if (hasReasoning && info.thinkingLikely) {
     return '模型只回了思考过程，没有落笔。多半是额度太紧 —— '
-      + `把「单次回复上限」留空，或调到 ${THINKING_MIN_MAX_TOKENS} 以上，或把「思考模式」关掉再试。`
+      + (took ? `（${took}）` : '') + `把「单次回复上限」留空，或调到 ${THINKING_MIN_MAX_TOKENS} 以上，或把「思考模式」关掉再试。`
   }
 
   /*
-    ⚠️ 措辞别枚举"试过哪几条路"（2026-12）。
+    ⚠️ 措辞别枚举"试过哪几条路"、也别写"连着几次"（2026-12）。
 
     原来写的是「流式、整段返回、追加提醒后再要一次都不行」。加了
     「输出方式」开关之后这句会骗人：选「一直流式」时根本没走整段返回，
     选「整式」时也没走流式；「追加提醒」那一趟还受「失败后自动重试」控制，
     关着的时候它一次都不会发生。
 
-    枚举越是具体，越容易在功能变化之后变成假话。这里只说结论。
+    玩家原话「才把我的行动发过去一秒就连续只思考不落笔吗」——
+    "连着几次"这句也是同一个毛病：`autoRetry` 关着时只发了一次。
+    把实际用时和 finish_reason 摆出来，比任何猜都准。
   */
-  return '模型连着几次都只思考、没落笔。'
-    + '模型名和接口地址没坏 —— 下面的原始回包可以作证：`choices` 是完整的、'
-    + '`finish_reason` 有值，只是 `content` 是空字符串。'
+  return '模型这次只思考、没落笔：`content` 是空的。'
+    + (finish ? `finish_reason=${finish}` : '连 finish_reason 都没有')
+    + (took ? `，${took}` : '') + '。'
+    + '模型名和接口地址没坏 —— 下面的原始回包可以作证：`choices` 是完整的。'
     + '再点一次「重试」常常就过去了；总是这样的话，在设置里换一个不那么"闷"的模型最省事。'
 }
 

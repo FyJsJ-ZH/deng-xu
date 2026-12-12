@@ -2256,6 +2256,8 @@ export function useGameEngine(): GameEngineReturn {
           reasoning: fullReasoning,
           maxTokens: narrativeMaxTokens,
           thinkingLikely: willThink(config.narrativeModel, config.provider, config.thinking ?? 'auto'),
+          // 用时是这条文案里最有用的一个数：一秒 和 三分钟是两种完全不同的故障
+          elapsedMs: Date.now() - narrativeT0,
         })
         /*
           把**原始回包**一起交出来（2026-11）。
