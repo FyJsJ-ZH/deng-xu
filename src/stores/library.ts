@@ -196,7 +196,7 @@ export interface LibraryState {
   updateNarrativePresetEntry: (
     presetId: string,
     entryId: string,
-    patch: { name?: string; content?: string; kind?: PresetEntry['kind'] },
+    patch: { name?: string; content?: string; kind?: PresetEntry['kind']; order?: number },
   ) => Promise<void>;
   /** 往某一类里加一条空白条目，返回新条目的 id（拿不到就是失败） */
   addNarrativePresetEntry: (
@@ -1030,7 +1030,20 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
         他就只能眼睁睁看着一份有用的预设什么也不做。
       */
       const kind = patch.kind && patch.kind !== hit.kind ? patch.kind : hit.kind;
-      if (name === hit.name && content === hit.content && kind === hit.kind) return;
+      /*
+        顺序也能改（2026-12）。
+
+        玩家原话：「手动添加预设栏目后无法改变顺序」。
+
+        之前 `order` 只能从导入时的 `prompt_order` 带进来，之后没有任何入口
+        能动它 —— 而条目在提示词里的先后**是有意义的**（先说什么、后说什么）。
+        新加的一条永远落在末尾，想让它排到前面去，只能重导一份文件。
+
+        `undefined` 表示"不动"，所以要用 `typeof === 'number'` 判断，
+        不能写成 `patch.order || hit.order`（0 是合法值）。
+      */
+      const order = typeof patch.order === 'number' ? patch.order : hit.order;
+      if (name === hit.name && content === hit.content && kind === hit.kind && order === hit.order) return;
 
       const entries: PresetEntry[] = cur.entries.map((e) => (
         e.id === entryId
@@ -1040,7 +1053,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
             就是在骗人。同时从 `counts.dropped` 里去掉这个名字，
             免得展开区还写着"超篇幅未并入 N 条"。
           */
-          ? { ...e, name, content, kind, dropped: false }
+          ? { ...e, name, content, kind, order, dropped: false }
           : e
       ));
       const synced = syncPresetSnapshot({ ...cur, entries });

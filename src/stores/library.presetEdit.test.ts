@@ -181,3 +181,52 @@ describe('预设改名', () => {
     expect(current().name).toBe('剑仙')
   })
 })
+
+/*
+  ── 顺序（2026-12）──────────────────────────────────────────
+
+  玩家原话：「手动添加预设栏目后无法改变顺序」。
+
+  `order` 原先只能从导入时的 `prompt_order` 带进来，之后没有任何入口能动它。
+  新加的一条永远落在末尾，想让它排到前面只能重导一份文件。
+
+  这里锁两件事：`order` 写得进去；不传 order 时不会把它清掉。
+*/
+describe('预设编辑 · 顺序', () => {
+  it('★ 能改 order（上下挪一格靠的就是它）', async () => {
+    seed(makePreset({
+      entries: [
+        { ...entry('e1', '甲', '一'), order: 0 },
+        { ...entry('e2', '乙', '二'), order: 1 },
+      ],
+    }))
+    const up = useLibraryStore.getState().updateNarrativePresetEntry
+    await up('p1', 'e1', { order: 1 })
+    await up('p1', 'e2', { order: 0 })
+
+    const list = current().entries || []
+    expect(list.find(e => e.id === 'e1')?.order).toBe(1)
+    expect(list.find(e => e.id === 'e2')?.order).toBe(0)
+  })
+
+  it('order = 0 是合法值，不能被当成"没传"', async () => {
+    seed(makePreset({
+      entries: [
+        { ...entry('e1', '甲', '一'), order: 5 },
+        { ...entry('e2', '乙', '二'), order: 1 },
+      ],
+    }))
+    const up = useLibraryStore.getState().updateNarrativePresetEntry
+    await up('p1', 'e1', { order: 0 })
+    expect(current().entries?.find(e => e.id === 'e1')?.order).toBe(0)
+  })
+
+  it('只改名字时，order 原样保留', async () => {
+    seed(makePreset({
+      entries: [{ ...entry('e1', '甲', '一'), order: 3 }],
+    }))
+    const up = useLibraryStore.getState().updateNarrativePresetEntry
+    await up('p1', 'e1', { name: '甲改' })
+    expect(current().entries?.[0]?.order).toBe(3)
+  })
+})

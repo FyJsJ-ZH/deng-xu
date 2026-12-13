@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Download, Sparkles, Trash2, Upload, X, Check, FileText, AlertTriangle,
-  Pencil, Plus, Save,
+  Pencil, Plus, Save, ArrowUp, ArrowDown,
 } from 'lucide-react'
 import { useLibraryStore } from '@/stores/library'
 import type { NarrativePreset, PresetEntry } from '@/types/cards'
@@ -293,6 +293,7 @@ export function PresetLibrary({ onBack }: { onBack: () => void }) {
                         onClick={() => setOpenId(open ? null : p.id)}
                         className="p-1.5 rounded text-text-muted hover:text-accent-lantern shrink-0"
                         title={open ? '收起内容' : '查看内容'}
+                        data-preset-expand={p.id}
                       >
                         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       </button>
@@ -509,6 +510,28 @@ function PresetEntries({
     setDraft({ id, name: '新条目', content: '', kind })
   }
 
+  /**
+   * 把某一条往前/往后挪一格（2026-12）。
+   *
+   * 玩家原话：「手动添加预设栏目后无法改变顺序」。
+   *
+   * `order` 原先只能从导入时的 `prompt_order` 带进来，之后没有任何入口能动 ——
+   * 而条目在提示词里的先后**是有意义的**（先说什么、后说什么）。
+   * 新加的一条永远落在末尾，想让它排到前面，之前只能重导一份文件。
+   *
+   * 实现是「交换两条的 order」。**串行 await** 是必须的：两次并发写会让
+   * 第二次读到第一次落库之前的状态，于是只挪动了一条。
+   */
+  const moveEntry = async (index: number, dir: -1 | 1) => {
+    const a = entries[index]
+    const b = entries[index + dir]
+    if (!a || !b) return
+    const oa = a.order ?? index
+    const ob = b.order ?? index + dir
+    await updateEntry(preset.id, a.id, { order: ob })
+    await updateEntry(preset.id, b.id, { order: oa })
+  }
+
   return (
     <div className="space-y-2">
       {/* 工具条：总数、按类批量开关、顺序说明 */}
@@ -538,13 +561,17 @@ function PresetEntries({
       </div>
 
       <div className="rounded border border-text-muted/20 bg-black/20 overflow-hidden divide-y divide-text-muted/10">
-        {entries.map(e => (
+        {entries.map((e, i) => (
           <PresetEntryRow
             key={e.id}
             entry={e}
             open={openId === e.id}
             editing={draft?.id === e.id}
             draft={draft?.id === e.id ? draft : null}
+            canUp={i > 0}
+            canDown={i < entries.length - 1}
+            onMoveUp={() => { void moveEntry(i, -1) }}
+            onMoveDown={() => { void moveEntry(i, 1) }}
             onToggle={() => { void toggleEntry(preset.id, e.id) }}
             onExpand={() => setOpenId(openId === e.id ? null : e.id)}
             onEdit={() => beginEdit(e)}
@@ -574,12 +601,17 @@ function PresetEntries({
 }
 
 function PresetEntryRow({
-  entry, open, editing, draft, onToggle, onExpand, onEdit, onDraftChange, onSave, onCancel, onDelete,
+  entry, open, editing, draft, canUp, canDown, onMoveUp, onMoveDown,
+  onToggle, onExpand, onEdit, onDraftChange, onSave, onCancel, onDelete,
 }: {
   entry: PresetEntry
   open: boolean
   editing: boolean
   draft: { id: string; name: string; content: string; kind: PresetEntry['kind'] } | null
+  canUp: boolean
+  canDown: boolean
+  onMoveUp: () => void
+  onMoveDown: () => void
   onToggle: () => void
   onExpand: () => void
   onEdit: () => void
@@ -635,6 +667,39 @@ function PresetEntryRow({
         >
           {KIND_META[editing && draft ? draft.kind : entry.kind].title}
         </span>
+
+        {/*
+          ── 上下挪一格（2026-12）──
+
+          用两个小箭头而不是拖拽：手机上一行只有 30px 高，
+          长按拖动和"上下滑动列表"是同一个手势，十次里错八次。
+
+          放在落点徽标之后、铅笔之前 —— 这里本来就是"对这条做点什么"的区域。
+        */}
+        {!editing && (
+          <div className="flex flex-col shrink-0 -my-0.5">
+            <button
+              onClick={onMoveUp}
+              disabled={!canUp}
+              className="px-0.5 text-text-muted/60 hover:text-accent-lantern disabled:opacity-20 disabled:hover:text-text-muted/60"
+              title="上移一位"
+              aria-label={`把 ${entry.name} 上移一位`}
+              data-move-up={entry.id}
+            >
+              <ArrowUp size={10} />
+            </button>
+            <button
+              onClick={onMoveDown}
+              disabled={!canDown}
+              className="px-0.5 text-text-muted/60 hover:text-accent-lantern disabled:opacity-20 disabled:hover:text-text-muted/60"
+              title="下移一位"
+              aria-label={`把 ${entry.name} 下移一位`}
+              data-move-down={entry.id}
+            >
+              <ArrowDown size={10} />
+            </button>
+          </div>
+        )}
 
         {!editing && (
           <button
