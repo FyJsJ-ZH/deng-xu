@@ -622,3 +622,68 @@ describe('成本统计（C9）· 累加与清零', () => {
     expect(S().sessionUsage.totalTokens).toBe(10)
   })
 })
+
+describe('refreshTurnSnapshot：重试结算后快照要跟着变', () => {
+  /*
+    玩家原话：「结算失败后重新结算，就算成功了，回到前几轮里也没有那一轮的记录」。
+
+    结算失败时 pushTurnSnapshot 照常执行，拍下的是"结算失败那一刻"的状态。
+    之后「只重试结算」成功，数值变了，但快照还是旧的 ——
+    回溯到这一轮拿到的是没结算的数值。
+  */
+  it('刷新只改状态字段，historyDelta / historyLength / playerAction 原样保留', () => {
+    const S = () => useGameStore.getState()
+    // 不需要真跑一轮：直接塞一个快照再改状态
+    useGameStore.setState({
+      resources: { funds: 5 },
+      history: [],
+      turnSnapshots: [{
+        turn: 3,
+        historyLength: 8,
+        historyDelta: [{ role: 'assistant', content: '第 3 轮' }],
+        playerAction: '我推门进去',
+        summary: '',
+        memory: { bonds: [], threads: [], timeline: [], earlierSummary: '', updatedAtTurn: 0 },
+        resources: { funds: 5 },
+        aspects: {},
+        inventory: [],
+        characters: [],
+        lores: [],
+        rites: [],
+        languages: [],
+        locations: [],
+        unlockedDoors: [],
+        knownFacts: [],
+        facts: [],
+        readBooks: [],
+        masteredLores: [],
+        tags: [],
+        story: {},
+        time: { year: 1, month: 1, day: 1, hour: 9, minute: 0 },
+        identity: '',
+        location: '',
+        sceneId: undefined,
+        stage: 'init',
+        currentOptions: [],
+        turnsSinceLastMajorEvent: 0,
+      } as any],
+    })
+
+    // 模拟"只重试结算"成功：数值 +10
+    useGameStore.setState({ resources: { funds: 15 } })
+    S().refreshTurnSnapshot(3)
+
+    const snap = S().turnSnapshots.find(s => s.turn === 3)!
+    expect((snap.resources as any).funds).toBe(15)
+    // 这三样必须原样 —— 重算 delta 会把它洗成空数组，回溯就坏了
+    expect(snap.historyDelta?.length).toBe(1)
+    expect(snap.historyLength).toBe(8)
+    expect(snap.playerAction).toBe('我推门进去')
+  })
+
+  it('不存在的轮次是 no-op，不会凭空造一条快照', () => {
+    useGameStore.setState({ turnSnapshots: [] })
+    useGameStore.getState().refreshTurnSnapshot(99)
+    expect(useGameStore.getState().turnSnapshots.length).toBe(0)
+  })
+})

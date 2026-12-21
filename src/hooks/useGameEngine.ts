@@ -2979,6 +2979,23 @@ export function useGameEngine(): GameEngineReturn {
       lastSettlementRef.current = null
       setCanRetrySettlement(false)
 
+      /*
+        把这一轮的快照刷成刚结算完的状态（2026-12）。
+
+        不刷新的话：点「只重试结算」成功、数值确实变了，
+        但回溯到这一轮拿到的还是**结算失败那一刻**的旧数值 ——
+        玩家看到的就是"重试成功了，但那一轮的记录还是旧的 / 回不去"。
+
+        如果这一轮的快照**根本不存在**（跳号、或当时没拍成），
+        这里补拍一份 —— 否则它永远不会出现在「回到第 N 轮」的下拉里。
+      */
+      {
+        const g = useGameStore.getState()
+        const has = g.turnSnapshots.some(s => s.turn === ctx.turnNumber)
+        if (has) g.refreshTurnSnapshot(ctx.turnNumber)
+        else g.pushTurnSnapshot(ctx.turnNumber, ctx.actionText)
+      }
+
       useUIStore.getState().setStatusMessage('结算已重跑，数值与选项已更新')
       setTimeout(() => useUIStore.getState().setStatusMessage(null), 3000)
       return true

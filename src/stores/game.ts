@@ -891,6 +891,24 @@ export interface GameState {
    */
   pushTurnSnapshot: (turn: number, playerAction?: string) => void
   /**
+   * 把某一轮快照里的**状态字段**刷成当前值（2026-12）。
+   *
+   * ## 为什么需要它
+   *
+   * 玩家原话：「结算失败后重新结算，就算成功了，回到前几轮功能里也没有那一轮」。
+   *
+   * 流程是这样的：叙事成功 → 结算失败（内层 catch 吃掉，不抛出）→
+   * `pushTurnSnapshot` 照常执行 —— 它拍下的是**结算失败那一刻**的状态
+   * （数值没变）。之后玩家点「只重试结算」成功，数值变了，
+   * 但快照还是那份旧的。回溯到这一轮，得到的是"没结算"的数值。
+   *
+   * 这里只更新状态字段：`historyDelta` / `historyLength` / `playerAction`
+   * **原样保留** —— 它们是重放历史用的，重算会把 delta 洗成空数组
+   * （`pushTurnSnapshot` 对已存在的那一轮做 slice(len) 就是空），
+   * 那样回溯反而坏了。
+   */
+  refreshTurnSnapshot: (turn: number) => void
+  /**
    * 回滚到第 `turnIndex` 轮**结束时**的状态。
    *
    * 轮次编号以"第几条 assistant 消息"为准（见 `countTurns`），
@@ -1802,6 +1820,33 @@ export const useGameStore = create<GameState>()(
         const older = kept.filter(s => s.turn !== 0).slice(-Math.max(0, MAX_TURN_SNAPSHOTS - opening.length))
         const trimmed = [...opening, ...older].sort((a, b) => a.turn - b.turn)
         return { turnSnapshots: trimmed }
+      }),
+
+      /*
+        ── 把某一轮快照的状态刷成当前值（2026-12）──
+
+        玩家原话：「结算失败后重新结算，就算成功了，回到前几轮功能里也没有那一轮」。
+
+        流程：叙事成功 → 结算失败（内层 catch 吃掉，不抛出）→ `pushTurnSnapshot`
+        照常执行，拍下的是**结算失败那一刻**的状态（数值没变）。之后玩家点
+        「只重试结算」成功，数值变了，但快照还是那份旧的 ——
+        回溯到这一轮，得到的是"没结算"的数值。
+
+        只更新状态字段：`historyDelta` / `historyLength` / `playerAction`
+        **原样保留**。它们用于重放历史，重算会把 delta 洗成空数组
+        （`pushTurnSnapshot` 对已存在的那一轮做 `slice(historyLength)` 就是空），
+        那样回溯反而坏了。
+      */
+      refreshTurnSnapshot: (turn) => set((state) => {
+        const i = state.turnSnapshots.findIndex(s => s.turn === turn)
+        if (i < 0) return state
+        const old = state.turnSnapshots[i]
+        const fresh = snapshotOf(
+          state, turn, old.historyDelta ?? [], old.historyLength, old.playerAction,
+        )
+        const next = state.turnSnapshots.slice()
+        next[i] = fresh
+        return { turnSnapshots: next }
       }),
 
       rewindTo: (turnIndex) => {

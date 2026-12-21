@@ -405,8 +405,20 @@ export function SessionSetup({ world, onCancel, onLaunch }: SessionSetupProps) {
       })
     })
 
-    // 7. 起始时间与地点：世界卡没有定义纪元，用中性默认值
-    useGameStore.getState().setTime({ year: 1, month: 1, day: 1, hour: 9, minute: 0 })
+    /*
+      7. 起始时间与地点
+
+      ⚠️ 不要在这里 `setTime(...)`（2026-12 修）。
+
+      这一行原来写的是 `setTime({ year: 1, month: 1, day: 1, hour: 9, minute: 0 })` ——
+      而上面刚调过的 `initFromWorld(world)` 已经把世界卡设的起始时间放进去了
+      （`resolveStartTime`）。这一行把**世界卡的值原样盖回 1-01-01 09:00**。
+
+      于是玩家在编辑器里填了「1942 年 11 月 3 日」，局内照样显示 1-01-01 ——
+      填了个寂寞，而且界面各处都"正常"，看不出有哪一行覆盖了它。
+
+      时间该由 `initFromWorld` 一处负责。这里只碰地点。
+    */
     const firstCharacterLocation = activeCharacters.find(c => c.location)?.location
     useGameStore.getState().setLocation(firstCharacterLocation || world.title)
 
