@@ -272,6 +272,24 @@ describe('pickTextFromToolArgs：从工具参数里捞正文', () => {
     expect(extractContent(res)).toBe(body)
   })
 
+  it('★ 结算 JSON 直接躺在 tool args 里时，原样交回（不能只取最长的那段字符串）', () => {
+    const settlement = JSON.stringify({
+      stateChanges: [],
+      options: [{ id: 'a', text: '推开那扇门', style: 'neutral' }],
+      memory: { bonds: [], threads: [], timeline: [] },
+    })
+    const res = {
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'x', type: 'function', function: { name: 'submit_story_output', arguments: settlement } }],
+        },
+      }],
+    }
+    expect(extractContent(res)).toBe(settlement)
+  })
+
   it('content 有内容时不去碰 tool_calls（避免把结构化数据当正文）', () => {
     const res = {
       choices: [{

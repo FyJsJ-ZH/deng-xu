@@ -702,7 +702,7 @@ function buildBody(
     }
     if (sampling.stop?.length) body.stop = sampling.stop;
   }
-  if (jsonMode && !isThinking) {
+  if (jsonMode && !isThinking && !over.noResponseFormat) {
     /*
       ── 这里分两种服务商（2026-11，见 `isGeminiLike` 的说明）──
 
@@ -710,19 +710,21 @@ function buildBody(
       Gemini 系（含中转）拿到它会被翻成 `response_mime_type: application/json`，
       然后撞上 Vertex 默认的「强制 function calling」，整轮 400。
 
-      所以 Gemini 系发 `{type:'text'}`：语义上等于"就是纯文本，别加 mime"。
-      实测这条路能过，而 JSON 的约束由提示词与 `parseModelJson` 的容错兜着。
+      以前对 Gemini 系发 `{type:'text'}`（语义上"别加 mime"）。
+      现在**连这个字段都不发**（2026-12）：酒馆插件（双马尾）只要看到
+      `response_format` 存在，就判定这是"请求要求结构化 JSON 输出"，
+      整条跳过**工具抗截断 / 破甲 / 输入搬运**（见它的
+      `syntheticTransportDecision`：`const wantsStructured = Boolean(body.json_schema || body.response_format)`）。
+      结算这一跳没有那些注入，正文里的内容原样撞上上游防外审，400 就来了。
+      `{type:'text'}` 本来也没给 JSON 加任何约束，去掉它只赚不亏 ——
+      JSON 的约束由提示词与 `parseModelJson` 的容错兜着。
 
       认不出模型时（玩家自填的名字）先按 OpenAI 那套发 —— 那是最常见的；
       真撞上了，`llmChat` 会把 `response_format` 整个摘掉重发一次。
     */
-    body.response_format = over.noResponseFormat
-      ? undefined
-      : isGeminiLike(modelName, config.baseUrl)
-        ? { type: 'text' }
-        : { type: 'json_object' };
-    // `undefined` 会被 JSON.stringify 丢掉，但显式的 undefined 键不如直接删干净
-    if (body.response_format === undefined) delete body.response_format;
+    if (!isGeminiLike(modelName, config.baseUrl)) {
+      body.response_format = { type: 'json_object' };
+    }
   }
   return JSON.stringify(body);
 }
@@ -959,7 +961,7 @@ export async function llmChat(opts: ChatOptions): Promise<any | Response> {
       /*
         ── Gemini 系拒了 JSON 模式：摘掉 `response_format` 原地重发（2026-11）──
 
-        正常情况下 `isGeminiLike` 已经提前把它改成 `{type:'text'}` 了，
+        正常情况下 `isGeminiLike` 已经提前不发 `response_format` 了，
         走不到这里。能走到的都是"没认出来"的：玩家自定义了模型名、
         或者换了一家中转、或者模型名里根本没有 gemini 字样。
 
@@ -967,7 +969,12 @@ export async function llmChat(opts: ChatOptions): Promise<any | Response> {
         与我们的业务无关，玩家看不懂也改不了。**摘掉重发**是最好的处理 ——
         JSON 的约束本来就有两重兜底：提示词里的 schema，和 `parseModelJson`。
       */
-      if (jsonModeRetryLeft > 0 && info.kind === 'function_calling' && !noResponseFormat) {
+      if (
+        jsonModeRetryLeft > 0
+        && info.kind === 'function_calling'
+        && !noResponseFormat
+        && !isGeminiLike(opts.model || config.narrativeModel || '', config.baseUrl)
+      ) {
         jsonModeRetryLeft -= 1;
         noResponseFormat = true;
         attempt -= 1;
@@ -1231,6 +1238,23 @@ export function extractContent(response: any): string {
   */
   const args = message.tool_calls?.[0]?.function?.arguments;
   if (args !== undefined) {
+    /*
+      结算请求现在也会让插件注入载体工具（去掉 `response_format` 之后，见
+      `buildBody`）。它可能把整份结算 JSON 直接塞进 args —— 那正是数据引擎
+      要的东西，原样交回去。否则 `pickTextFromToolArgs` 只取最长的那段字符串
+      （某个选项或一句摘要），结算就废了。
+    */
+    if (typeof args === 'string') {
+      try {
+        const parsed = JSON.parse(args);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const keys = Object.keys(parsed as Record<string, unknown>);
+          if (keys.includes('stateChanges') || keys.includes('options') || keys.includes('memory')) {
+            return args;
+          }
+        }
+      } catch { /* 不是 JSON，走通用兜底 */ }
+    }
     const text = pickTextFromToolArgs(args);
     if (text) return text;
   }

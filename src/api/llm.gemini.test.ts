@@ -37,7 +37,8 @@ import type { LLMConfig } from '@/types/cards'
  *
  * 所以这里钉三件事：
  *   1. 认得出 Gemini（模型名、baseUrl 两条路）；
- *   2. 对它发 `{type:'text'}` 而不是 `json_object`；
+ *   2. 对它**连 `response_format` 都不发**（2026-12 起；之前是发 `{type:'text'}`）——
+ *      任何 `response_format` 都会让酒馆插件判定为"结构化 JSON 请求"，跳过破甲与抗截断；
  *   3. **认不出来时也能自救** —— 抓到那条 400 就摘掉 `response_format` 重发一次。
  */
 
@@ -171,13 +172,14 @@ describe('手填额度 · 思考模型要先垫一笔', () => {
   })
 })
 
-describe('请求体 · Gemini 走纯文本模式', () => {  it('★ jsonMode + Gemini → response_format 是 text，不是 json_object', async () => {
+describe('请求体 · Gemini 走纯文本模式', () => {
+  it('★ jsonMode + Gemini → 不发 response_format（发任何值都会被酒馆插件判成结构化请求，跳过破甲/抗截断）', async () => {
     const { m, config } = await start()
     await llmChat({
       messages: [{ role: 'user', content: 'hi' }],
       config, stream: false, jsonMode: true, thinking: 'off',
     })
-    expect(m.bodies[0].response_format).toEqual({ type: 'text' })
+    expect('response_format' in m.bodies[0]).toBe(false)
   })
 
   it('★ 同样的请求走非 Gemini → 仍是 json_object（别把别人也改坏了）', async () => {

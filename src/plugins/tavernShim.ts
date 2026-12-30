@@ -231,8 +231,14 @@ function liveConfigSettings(): Record<string, unknown> {
     get(t, key) {
       if (typeof key !== 'string') return undefined
       const model = currentModelName()
-      // 酒馆把"当前模型名"放在这几格；不同版本读不同的，都填上
-      if (key === 'openai_model' || key === 'model' || key === 'model_name') return model
+      // 酒馆把"当前模型名"放在这几格；不同版本读不同的，都填上。
+      // 双马尾面板的 detectActiveModelName 读的是 `chatCompletionSettings.custom_model / google_model / ...`
+      // （见 `chatCompletionSettings`），少一格它就显示「未读取到酒馆当前模型 / 未知架构」。
+      if (
+        key === 'openai_model' || key === 'model' || key === 'model_name'
+        || key === 'custom_model' || key === 'google_model' || key === 'vertexai_model'
+        || key === 'openrouter_model' || key === 'claude_model'
+      ) return model
       if (key === 'main_api') return archOf(model) === 'makersuite' ? 'makersuite' : 'openai'
       if (key === 'chat_completion_source') return archOf(model)
       if (!(key in t)) t[key] = {}
@@ -365,6 +371,12 @@ function buildContext(): Record<string, unknown> {
     */
     get model() { return currentModelName() },
     get main_api() { return archOf(currentModelName()) === 'makersuite' ? 'makersuite' : 'openai' },
+    /*
+      双马尾面板（以及 request 之外的模型识别）走这一格，不是 oai_settings。
+      没有它，面板永远显示「未读取到酒馆当前模型 / 未知架构」，按架构分支的
+      策略（4N / 38F / 4A 等）也拿不到正确画像。
+    */
+    get chatCompletionSettings() { return oaiSettings },
     get chatMetadata() { return {} },
     get groups() { return [] },
     get groupId() { return null },
